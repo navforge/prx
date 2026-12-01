@@ -692,13 +692,13 @@ def compute(
     # signals in the I/NAV message
     per_signal_query = select_ephemerides(ephemerides, per_signal_query)
     # if no valid ephemerides correspond to the query, return nan values
-    if per_signal_query["ephemeris_valid"].sum()==0:
-        columns_to_keep += ["sat_clock_offset_m","sat_clock_drift_mps"]
+    if per_signal_query["ephemeris_valid"].sum() == 0:
+        columns_to_keep += ["sat_clock_offset_m", "sat_clock_drift_mps"]
         if "signal" in per_signal_query.columns:
             columns_to_keep = ["signal", "sat_code_bias_m"] + columns_to_keep
-        per_signal_query.loc[
-            ~per_signal_query.ephemeris_valid, columns_to_keep
-        ] = np.nan
+        per_signal_query.loc[~per_signal_query.ephemeris_valid, columns_to_keep] = (
+            np.nan
+        )
         per_signal_query = per_signal_query[columns_to_keep].reset_index(drop=True)
         return per_signal_query
 
