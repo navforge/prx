@@ -127,29 +127,18 @@ def try_downloading_atx_ftp(file: str, folder: Path) -> Path | None:
 def get_atx_file(date: pd.Timestamp, db_folder=atx_file_database_folder()) -> Path:
     gps_week = date_to_gps_week(date)
     latest_atx_local = find_latest_local_antex_file(db_folder)
-    latest_atx_remote = fetch_latest_remote_antex_file()
-    if not latest_atx_local:
-        # Download the latest file
-        atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
-        if atx_file is not None:
-            if gps_week > extract_gps_week(atx_file):
-                log.warning(
-                    f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
-                )
-            return atx_file
-    if latest_atx_remote:
-        if latest_atx_remote.name == latest_atx_local.name:
+    if latest_atx_local:
+        if extract_gps_week(latest_atx_local) >= gps_week:
             return latest_atx_local
-        elif extract_gps_week(latest_atx_remote) > extract_gps_week(latest_atx_local):
-            # Download the latest file
-            atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
-            if atx_file is not None:
-                if gps_week > extract_gps_week(atx_file):
-                    log.warning(
-                        f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
-                    )
-                return atx_file
-
+    # Download the latest file
+    latest_atx_remote = fetch_latest_remote_antex_file()
+    atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
+    if atx_file is not None:
+        if gps_week > extract_gps_week(atx_file):
+            log.warning(
+                f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
+            )
+        return atx_file
     raise FileNotFoundError("No file ANTEX found locally or online.")
 
 
