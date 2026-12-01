@@ -90,7 +90,7 @@ def test_download_if_remote_is_newer(set_up_test):
     """
     latest_local = Path("igs20_2370.atx")
     latest_remote = Path("igs20_2375.atx")
-    date = pd.Timestamp("2025-01-01 12:00:00")
+    date = pd.Timestamp("2025-07-01 12:00:00")
     db_folder = set_up_test["test_obs_file"].parent
 
     with (
