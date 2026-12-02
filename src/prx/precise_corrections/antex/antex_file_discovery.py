@@ -11,7 +11,7 @@ import fnmatch
 
 from prx import converters
 from prx import util
-from prx.util import timestamp_to_mid_day
+from prx.util import timestamp_to_mid_day, timestamp_to_gps_week_and_dow
 
 """
 Logic overview:
@@ -27,18 +27,6 @@ was still used despite being older than the observation file.
 log = logging.getLogger(__name__)
 
 atx_filename = "igs20_????.atx"
-
-
-def date_to_gps_week(date: pd.Timestamp):
-    """
-    Convert a Timestamp to GPS week
-
-    GPS week starts on 01/06/1980 (sunday)
-    """
-    gps_epoch = pd.Timestamp("1980-01-06T00:00:00Z")
-    delta = date.tz_localize("UTC") - gps_epoch
-    gps_week = delta.days // 7
-    return gps_week
 
 
 def extract_gps_week(filename: Path) -> int:
@@ -125,31 +113,20 @@ def try_downloading_atx_ftp(file: str, folder: Path) -> Path | None:
 
 
 def get_atx_file(date: pd.Timestamp, db_folder=atx_file_database_folder()) -> Path:
-    gps_week = date_to_gps_week(date)
+    gps_week, _ = timestamp_to_gps_week_and_dow(date)
     latest_atx_local = find_latest_local_antex_file(db_folder)
-    latest_atx_remote = fetch_latest_remote_antex_file()
-    if not latest_atx_local:
-        # Download the latest file
-        atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
-        if atx_file is not None:
-            if gps_week > extract_gps_week(atx_file):
-                log.warning(
-                    f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
-                )
-            return atx_file
-    if latest_atx_remote:
-        if latest_atx_remote.name == latest_atx_local.name:
+    if latest_atx_local:
+        if extract_gps_week(latest_atx_local) >= gps_week:
             return latest_atx_local
-        elif extract_gps_week(latest_atx_remote) > extract_gps_week(latest_atx_local):
-            # Download the latest file
-            atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
-            if atx_file is not None:
-                if gps_week > extract_gps_week(atx_file):
-                    log.warning(
-                        f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
-                    )
-                return atx_file
-
+    # Download the latest file
+    latest_atx_remote = fetch_latest_remote_antex_file()
+    atx_file = try_downloading_atx_ftp(latest_atx_remote.name, db_folder)
+    if atx_file is not None:
+        if gps_week > extract_gps_week(atx_file):
+            log.warning(
+                f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
+            )
+        return atx_file
     raise FileNotFoundError("No file ANTEX found locally or online.")
 
 
