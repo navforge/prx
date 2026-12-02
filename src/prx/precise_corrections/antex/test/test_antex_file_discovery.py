@@ -86,11 +86,12 @@ def test_download_if_remote_is_newer(set_up_test):
     Scenario :
     - local file = igs20_2370.atx
     - remote file = igs20_2375.atx
+    - current date: 2025-07-01 12:00:00") ==> week 2373
     -> The function should download igs20_2375.atx
     """
     latest_local = Path("igs20_2370.atx")
     latest_remote = Path("igs20_2375.atx")
-    date = pd.Timestamp("2025-07-01 12:00:00")
+    date = pd.Timestamp("2025-07-01 12:00:00")  # week 2373
     db_folder = set_up_test["test_obs_file"].parent
 
     with (
