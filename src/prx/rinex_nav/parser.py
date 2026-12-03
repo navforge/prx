@@ -1,122 +1,63 @@
 import logging
-import math
-from collections import namedtuple
-from functools import lru_cache
 from pathlib import Path
-
-import numpy as np
 import polars as pl
-import re
-
 from typing_extensions import NamedTuple
-
 from prx.util import (
-    hash_of_file_content,
     timeit,
-    disk_cache,
-    try_repair_with_gfzrnx,
 )
 
 logger = logging.getLogger(__name__)
 
 CONSTELLATIONS = ["G", "E", "C", "R", "I", "J", "S"]
 
+class EphemerisDataframeColumns(NamedTuple):
+    # Maps ephemeris parameter names to RINEX record elements, see RINEX 3.05 Tables A6-A16.
+    SVclockBias: str = "row_0_float_0"
+    SVclockDrift: str = "row_0_float_1"
+    SVclockDriftRate: str = "row_0_float_2"
+    C_rs: str = "row_1_float_1"
+    deltaN: str = "row_1_float_2"
+    M_0: str = "row_1_float_3"
+    C_uc: str = "row_2_float_0"
+    e: str = "row_2_float_1"
+    C_us: str = "row_2_float_2"
+    sqrtA: str = "row_2_float_3"
+    t_oe: str = "row_3_float_0"
+    C_ic: str = "row_3_float_1"
+    Omega_0: str = "row_3_float_2"
+    C_is: str = "row_3_float_3"
+    i_0: str = "row_4_float_0"
+    C_rc: str = "row_4_float_1"
+    omega: str = "row_4_float_2"
+    OmegaDot: str = "row_4_float_3"
+    IDOT: str = "row_5_float_0"
+    BDTWeek: str = "row_5_float_2"
+    SatH1: str = "row_6_float_1"  # BDS
+    TGD1: str = "row_6_float_2"  # BDS
+    TGD2: str = "row_6_float_3"  # BDS
+    DataSrc: str = "row_5_float_1"  # Galileo
+    GALWeek: str = "row_5_float_2"
+    # GPS, Galileo, QZSS, IRNSS. GLONASS and SBAS have health in row_1_float_3
+    health: str = "row_6_float_1"
+    BGDe5a: str = "row_6_float_2"  # Galileo
+    BGDe5b: str = "row_6_float_3"  # Galileo
+    SVrelFreqBias: str = "row_0_float_1"  # GLONASS, SBAS
+    X: str = "row_1_float_0"  # GLONASS, SBAS
+    dX: str = "row_1_float_1"
+    dX2: str = "row_1_float_2"
+    Y: str = "row_2_float_0"
+    dY: str = "row_2_float_1"
+    dY2: str = "row_2_float_2"
+    FreqNum: str = "row_2_float_3"  # GLONASS
+    Z: str = "row_3_float_0"
+    dZ: str = "row_3_float_1"
+    dZ2: str = "row_3_float_2"
+    GPSWeek: str = "row_5_float_2"  # GPS, QZSS, IRNSS
+    TGD: str = "row_6_float_2"  # GPS, QZSS
+    URA: str = "row_2_float_3"  # SBAS
 
 
-def convert_nav_dataset_to_dataframe(nav_ds):
-    """convert ephemerides from xarray.Dataset to pandas.DataFrame"""
-    df = nav_ds.to_dataframe()
-    # Drop ephemerides for which all parameters are NaN, as we cannot compute anything from those
-    df = df.dropna(how="all")
-    df["sv"] = df.sv.str[:3]
-    df["constellation"] = df["sv"].str[0]
-    df["time_scale"] = df["constellation"].replace(
-        constants.constellation_2_system_time_scale
-    )
-
-    # Keep only SBAS ephemerides with low URA, these are based on SBAS message type 9, while those with large URA are
-    # based on message type 17 which only contains almanac-like coarse satellite position estimates.
-    if "URA" in df.columns:
-        df = df[~((df.sv.str.startswith("S")) & (df.URA >= constants.cSbasURALimit))]
-
-    def compute_ephemeris_and_clock_offset_reference_times(group):
-        week_field = {
-            "GPST": "GPSWeek",
-            "GST": "GALWeek",
-            "BDT": "BDTWeek",
-            "SBAST": "GPSWeek",
-            "QZSST": "GPSWeek",
-            "IRNSST": "GPSWeek",
-        }
-        group_time_scale = group["time_scale"].iloc[0]
-        if group_time_scale not in ["GLONASST", "SBAST"]:
-            full_seconds = (
-                group[week_field[group_time_scale]] * constants.cSecondsPerWeek
-                + group["Toe"]
-            )
-            group["ephemeris_reference_time_system_time"] = (
-                constants.system_time_scale_rinex_utc_epoch[group_time_scale]
-                + pd.to_timedelta(full_seconds, unit="seconds")
-            )
-        else:
-            # For SBAS and GLONASS there are no separate ephemeris reference time fields
-            group["ephemeris_reference_time_system_time"] = group["time"]
-            # The first derivative of the clock offset is in a different field for SBAS and GLONASS
-            group["SVclockDrift"] = group["SVrelFreqBias"]
-            # And the second derivative is zero, i.e. the constellation ground segment uses a fist-order clock model
-            group["SVclockDriftRate"] = 0
-        group["ephemeris_reference_time_isagpst"] = to_isagpst(
-            group["ephemeris_reference_time_system_time"],
-            group_time_scale,
-            int(nav_ds.attrs["utc_gpst_leap_seconds"]),
-        )
-        group["clock_offset_reference_time_system_time"] = group["time"]
-        group["clock_reference_time_isagpst"] = to_isagpst(
-            group["clock_offset_reference_time_system_time"],
-            group_time_scale,
-            int(nav_ds.attrs["utc_gpst_leap_seconds"]),
-        )
-        return group
-
-    df = (
-        df.groupby("constellation")
-        .apply(compute_ephemeris_and_clock_offset_reference_times)
-        .reset_index(drop=True)
-    )
-    df = set_time_of_validity(df)
-    df = df.rename(
-        columns={
-            "M0": "M_0",
-            "Eccentricity": "e",
-            "Toe": "t_oe",
-            "DeltaN": "deltaN",
-            "Cuc": "C_uc",
-            "Cus": "C_us",
-            "Cic": "C_ic",
-            "Crc": "C_rc",
-            "Cis": "C_is",
-            "Crs": "C_rs",
-            "Io": "i_0",
-            "Omega0": "Omega_0",
-        },
-    )
-    df["orbit_type"] = df.constellation.map(
-        {
-            "C": "kepler",
-            "G": "kepler",
-            "E": "kepler",
-            "J": "kepler",
-            "S": "sbas",
-            "R": "glonass",
-            "I": "irnss",
-        }
-    )
-    df = df.reset_index(drop=True)
-    df = compute_gal_inav_fnav_indicators(df)
-    if "R" in df.constellation.unique():
-        df["frequency_slot"] = df.FreqNum.where(df.sv.str[0] == "R", 1).astype(int)
-    df.attrs["ionospheric_corr_GPS"] = nav_ds.ionospheric_corr_GPS
-    return df
+edf = EphemerisDataframeColumns()
 
 
 def lazy_read(rinex_nav_file_path: Path) -> tuple[pl.LazyFrame, pl.LazyFrame]:
@@ -174,6 +115,7 @@ def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
         pl.col("0").str.slice(15,2).cast(int).alias("hour"),
         pl.col("0").str.slice(18,2).cast(int).alias("minute"),
         pl.col("0").str.slice(21,2).cast(int).alias("second"),
+        pl.datetime(*(pl.col("0").str.slice(o, n).cast(int) for o, n in [(4, 4), (9, 2), (12, 2), (15, 2), (18, 2), (21, 2)])).alias("time"),
         *record_float_exprs("0",  23,3),
     ]
     for record_row in range(1, 8):
@@ -181,9 +123,7 @@ def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
     df = df.with_columns(*exprs).drop((str(col) for col in range(0,8)))
     return df
 
-
-
 def parse(file_path):
     header = parse_header(file_path)
     records = parse_records(file_path)
-    return 0
+    return header, records

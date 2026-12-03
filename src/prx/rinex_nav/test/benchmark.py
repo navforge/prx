@@ -45,7 +45,7 @@ if __name__ == "__main__":
     rinex_nav_file = converters.compressed_to_uncompressed(
         Path(__file__).parent / "datasets/BRDC00IGS_R_20220010000_01D_MN.zip"
     )
-    query, n_ephemerides = generate_query(100)
+    query, n_ephemerides = generate_query(3600*24)
     print(
         f"Profiling ephemeris evaluation with {len(query.sv.unique())} satellites and"
         f" {len(query.query_time_isagpst.unique())} epochs"
