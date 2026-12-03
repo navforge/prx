@@ -148,6 +148,15 @@ def parse_header(rinex_nav_file_path: Path) -> pl.DataFrame:
     df = lazy_header.collect()
     return df
 
+
+def record_float_exprs(df_col: str, offset: int, n_floats: int):
+    float_field_length = 19
+    # casting with strict=False allows for fields to be empty, otherwise casting to float fails on those fields; not all
+    # fields are populated for all constellations
+    return  [pl.col(df_col).str.slice(offset+i_float*float_field_length,float_field_length).str.strip_chars().cast(pl.Float64, strict=False).alias(f"row_{df_col}_float_{i_float}") for i_float in range(0,n_floats)]
+
+
+@timeit
 def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
     _, lazy_records = lazy_read(rinex_nav_file_path)
     df = lazy_records.collect().drop("i")
@@ -162,7 +171,7 @@ def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
     ).drop("record_id")
     # Split into fields, these are the same for all constellations, although
     # they can mean different things
-    df = df.with_columns(
+    exprs = [
         pl.col("0").str.slice(0,1).cast(pl.Categorical).alias("constellation"),
         pl.col("0").str.slice(1,2).cast(int).alias("prn"),
         pl.col("0").str.slice(4,4).cast(int).alias("year"),
@@ -171,7 +180,11 @@ def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
         pl.col("0").str.slice(15,2).cast(int).alias("hour"),
         pl.col("0").str.slice(18,2).cast(int).alias("minute"),
         pl.col("0").str.slice(21,2).cast(int).alias("second"),
-    )
+        *record_float_exprs("0",  23,3),
+    ]
+    for record_row in range(1, 8):
+        exprs.extend(record_float_exprs(str(record_row),  4,4))
+    df = df.with_columns(*exprs)
     return df
 
 
