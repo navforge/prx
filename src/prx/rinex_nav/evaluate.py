@@ -6,31 +6,129 @@ import numpy as np
 from pathlib import Path
 import scipy
 from joblib import Parallel, delayed
-import georinex
+import polars as pl
 from prx import util
 from prx import constants
-from prx.util import timeit, try_repair_with_gfzrnx, timedelta_2_seconds
-
+from prx.rinex_nav.parser import edf
+from prx.util import timeit, try_repair_with_gfzrnx, timedelta_2_seconds, compute_gps_utc_leap_seconds
+from prx.rinex_nav  import parser
 log = logging.getLogger(__name__)
 
+TIMESCALE_TO_WEEK_FIELD = {
+            "GPST": edf.GPSWeek,
+            "GST": edf.GALWeek,
+            "BDT": edf.BDTWeek,
+            "SBAST": edf.GPSWeek,
+            "QZSST": edf.GPSWeek,
+            "IRNSST": edf.GPSWeek,
+        }
+
+CONSTELLATION_TO_ORBIT_TYPE = {
+            "C": "kepler",
+            "G": "kepler",
+            "E": "kepler",
+            "J": "kepler",
+            "S": "sbas",
+            "R": "glonass",
+            "I": "irnss",
+        }
+
+
+def set_time_of_validity(df: pl.DataFrame):
+    def validity_bound(i: int) -> pl.Expr:  # 0: start, 1: end
+        expr = pl.when(False).then(None)
+        for constellation, interval in constants.constellation_2_ephemeris_validity_interval.items():
+            expr = expr.when(pl.col("constellation") == constellation).then(interval[i])
+        return expr
+
+    df = df.with_columns(
+        validity_start=pl.col("ephemeris_reference_time_isagpst") + validity_bound(0),
+        validity_end=pl.col("ephemeris_reference_time_isagpst") + validity_bound(1),
+    )
+    return df
+
+@timeit
+def augment_records(df: pl.DataFrame):
+    df = df.with_columns(time_scale=pl.col("constellation").replace_strict(constants.constellation_2_system_time_scale))
+    # Keep only SBAS ephemerides with low URA, these are based on SBAS message type 9, while those with large URA are
+    # based on message type 17 which only contains almanac-like coarse satellite position estimates.
+    keep = (~(pl.col("constellation") == "S")) | (pl.col(edf.URA) >= constants.cSbasURALimit)
+    df = df.filter(keep)
+    # Compute ephemeris and clock offset reference times
+    time_range = (df["time"].min(), df["time"].max())
+    ls_start = compute_gps_utc_leap_seconds(time_range[0].year, time_range[0].timetuple().tm_yday)
+    ls_end = compute_gps_utc_leap_seconds(time_range[1].year, time_range[1].timetuple().tm_yday)
+    assert ls_start == ls_end, "Not ready to handle leap seconds within set of ephemerides."
+    leap_seconds = ls_start
+    df = df.with_columns(
+        time_scale=pl.col("constellation").replace_strict(
+            constants.constellation_2_system_time_scale
+        )
+    )
+    df = df.with_columns(
+        ephemeris_reference_time_system_time=pl.when(
+            # For SBAS and GLONASS there are no separate ephemeris reference time fields
+            pl.col("time_scale").is_in(["GLONASST", "SBAST"])
+        )
+        .then(pl.col("time"))
+        .otherwise(
+            pl.coalesce(
+                [
+                    pl.when(pl.col("time_scale") == time_scale)
+                    .then(
+                        pl.lit(constants.system_time_scale_rinex_utc_epoch[time_scale])
+                        + pl.duration(
+                            seconds=pl.col(week_column) * constants.cSecondsPerWeek
+                                    + pl.col(edf.t_oe)
+                        )
+                    )
+                    for time_scale, week_column in TIMESCALE_TO_WEEK_FIELD.items()
+                ]
+            )
+        ),
+        SVclockDrift=pl.when(pl.col("time_scale").is_in(["GLONASST", "SBAST"]))
+        # The first derivative of the clock offset is in a different field for SBAS and GLONASS than for the other
+        # constellations
+        .then(pl.col(edf.SVrelFreqBias))
+        .otherwise(pl.col(edf.SVclockDrift)),
+        # And the second derivative is zero, i.e. the constellation ground segment uses a fist-order clock model
+        SVclockDriftRate=pl.when(pl.col("time_scale").is_in(["GLONASST", "SBAST"]))
+        .then(pl.lit(0.0))
+        .otherwise(pl.col(edf.SVclockDriftRate)),
+        clock_offset_reference_time_system_time=pl.col("time"),
+    )
+    df = df.with_columns(time_scale_integer_second_offset_wrt_gpst=pl.when(pl.col("time_scale") == "BDT").then(
+        pl.duration(seconds=-14)).when(
+        pl.col("time_scale") == "GLONASST").then(
+        pl.duration(seconds=-leap_seconds)).otherwise(pl.duration(seconds=0)))
+
+    df = df.with_columns(ephemeris_reference_time_isagpst=pl.col("ephemeris_reference_time_system_time") - pl.col(
+        "time_scale_integer_second_offset_wrt_gpst"))
+    df = df.with_columns(clock_reference_time_isagpst=pl.col("clock_offset_reference_time_system_time") - pl.col(
+        "time_scale_integer_second_offset_wrt_gpst"))
+    df = df.with_columns(orbit_type=pl.col("constellation").replace_strict(CONSTELLATION_TO_ORBIT_TYPE))
+
+    df = set_time_of_validity(df)
+    df = compute_gal_inav_fnav_indicators(df)
+    df = df.with_columns(
+        frequency_slot=pl.when(pl.col("constellation") == "R").then(pl.col(edf.FreqNum)).otherwise(1).cast(int)
+    )
+    return df
+
+
+@lru_cache
+def cached_load(rinex_file_path: Path, file_hash: str):
+    try_repair_with_gfzrnx(rinex_file_path)
+    header, df  = parser.parse(rinex_file_path)
+    df = augment_records(df)
+
+    df["source"] = str(rinex_file_path.resolve())
+    df["ephemeris_hash"] = pd.util.hash_pandas_object(df, index=False).astype(str)
+    return df
 
 @timeit
 def parse_rinex_nav_file(rinex_file: Path):
-    @lru_cache
-    @util.disk_cache.cache(ignore=["rinex_file_path"])
-    def cached_load(rinex_file_path: Path, file_hash: str):
-        try_repair_with_gfzrnx(rinex_file)
-        ds = georinex.load(rinex_file)
-        ds.attrs["utc_gpst_leap_seconds"] = util.get_gpst_utc_leap_seconds(
-            rinex_file_path
-        )
-        df = convert_nav_dataset_to_dataframe(ds)
-        df["source"] = str(rinex_file_path.resolve())
-        df["ephemeris_hash"] = pd.util.hash_pandas_object(df, index=False).astype(str)
-        return df
-
     t0 = pd.Timestamp.now()
-
     file_content_hash = util.hash_of_file_content(rinex_file)
     hash_time = pd.Timestamp.now() - t0
     if hash_time > pd.Timedelta(seconds=1):
@@ -44,15 +142,15 @@ def time_scale_integer_second_offset_wrt_gpst(
     time_scale: str, utc_gpst_leap_seconds: int = None
 ):
     if time_scale in ["GPST", "SBAST", "QZSST", "IRNSST", "GST"]:
-        return pd.Timedelta(seconds=0)
+        return pl.duration(seconds=0)
     if time_scale == "BDT":
-        return pd.Timedelta(seconds=-14)
+        return pl.duration(seconds=-14)
     if time_scale == "GLONASST":
         assert utc_gpst_leap_seconds is not None, (
             "Need GPST-UTC leap seconds to compute GLONASST integer second offset w.r.t. GPST"
         )
-        return pd.Timedelta(seconds=-utc_gpst_leap_seconds)
-    assert False, f"Unexpected time scale: {time_scale}"
+        return pl.duration(seconds=-utc_gpst_leap_seconds)
+    raise AssertionError(f"Unexpected time scale: {time_scale}")
 
 
 def glonass_xdot_rtklib(x, acc_sun_moon):
@@ -408,29 +506,7 @@ def kepler_orbit_position_and_velocity(eph):
     return eph
 
 
-def set_time_of_validity(df):
-    def set_for_one_constellation(group):
-        group_constellation = group["constellation"].iat[0]
-        group["validity_start"] = (
-            group["ephemeris_reference_time_isagpst"]
-            + constants.constellation_2_ephemeris_validity_interval[
-                group_constellation
-            ][0]
-        )
-        group["validity_end"] = (
-            group["ephemeris_reference_time_isagpst"]
-            + constants.constellation_2_ephemeris_validity_interval[
-                group_constellation
-            ][1]
-        )
-        return group
 
-    df = (
-        df.groupby("constellation")[df.columns]
-        .apply(set_for_one_constellation)
-        .reset_index(drop=True)
-    )
-    return df
 
 
 def convert_nav_dataset_to_dataframe(nav_ds):
@@ -537,25 +613,20 @@ def compute_gal_inav_fnav_indicators(df):
     """
     Based on RINEX 3.05, section A8
     """
-    df["fnav_or_inav"] = ""
-    is_gal = df.sv.str[0] == "E"
-    df.loc[is_gal, "fnav_or_inav_indicator"] = np.bitwise_and(
-        df[is_gal].DataSrc.astype(np.uint).to_numpy(), 0b111
+    df = df.with_columns(
+        fnav_or_inav_indicator=
+        pl.when(pl.col("constellation")=="E").then(pl.col(edf.DataSrc).cast(pl.UInt64) & 0b111)
+    )
+    df = df.with_columns(
+        fnav_or_inav=pl.when(pl.col("fnav_or_inav_indicator").is_in([1, 4, 5])).then(pl.lit("inav")).when(pl.col("fnav_or_inav_indicator").is_in([2])).then(pl.lit("fnav"))
     )
     # We expect only the following navigation message types for Galileo:
-    indicators = set(df[is_gal].fnav_or_inav_indicator.unique())
-    assert len(indicators.intersection({1, 2, 4, 5})) == len(indicators), (
-        f"Unexpected Galileo navigation message type: {indicators}"
-    )
-    df.loc[is_gal & (df.fnav_or_inav_indicator == 1), "fnav_or_inav"] = "inav"
-    df.loc[is_gal & (df.fnav_or_inav_indicator == 2), "fnav_or_inav"] = "fnav"
-    df.loc[is_gal & (df.fnav_or_inav_indicator == 4), "fnav_or_inav"] = "inav"
-    df.loc[is_gal & (df.fnav_or_inav_indicator == 5), "fnav_or_inav"] = "inav"
+    assert df["fnav_or_inav_indicator"].drop_nulls().unique().is_in({1, 2, 4, 5}).all()
     return df
 
 
 def to_isagpst(
-    time: pd.Timedelta | pd.Series,
+    time: pd.Timedelta | pd.Series | pl.Series,
     timescale: str,
     gpst_utc_leapseconds: int | None,
 ) -> pd.Timedelta | pd.Series:
@@ -644,7 +715,7 @@ def compute_parallel(
     rinex_nav_file_path,
     per_signal_query,
     is_query_corrected_by_sat_clock_offset=False,
-    joblib_backend: str = "loky",
+    joblib_backend: str = "threading",
 ):
     # Warm up nav file parser cache so that we don't parse the file multiple times
     _ = parse_rinex_nav_file(rinex_nav_file_path)
