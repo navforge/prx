@@ -1,5 +1,6 @@
 import logging
 from functools import lru_cache
+from typing import NamedTuple
 
 import pandas as pd
 import numpy as np
@@ -113,17 +114,30 @@ def augment_records(df: pl.DataFrame):
     df = df.with_columns(
         frequency_slot=pl.when(pl.col("constellation") == "R").then(pl.col(edf.FreqNum)).otherwise(1).cast(int)
     )
+    df = df.with_columns(
+        ephemeris_hash=df.hash_rows().cast(pl.String)
+    )
     return df
 
+class Ephemerides(NamedTuple):
+    header: dict,
+    source: Path,
+    records: pd.DataFrame,
 
 @lru_cache
 def cached_load(rinex_file_path: Path, file_hash: str):
     try_repair_with_gfzrnx(rinex_file_path)
     header, df  = parser.parse(rinex_file_path)
     df = augment_records(df)
-
-    df["source"] = str(rinex_file_path.resolve())
-    df["ephemeris_hash"] = pd.util.hash_pandas_object(df, index=False).astype(str)
+    # Convert to pandas until the ephemeris evaluation is converted to polars
+    df = df.with_columns(
+        TODO
+    )
+    metadata = {
+        "header": header,
+        "source": rinex_file_path,
+        "records": df,
+    }
     return df
 
 @timeit

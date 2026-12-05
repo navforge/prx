@@ -77,10 +77,65 @@ def lazy_read(rinex_nav_file_path: Path) -> tuple[pl.LazyFrame, pl.LazyFrame]:
     )
     return df.slice(0, last_header_row), df.slice(last_header_row)
 
+
+def get_header_lines(df: pl.DataFrame, header_label: str):
+    return [line for line in df.filter(pl.col("lines").str.strip_chars().str.ends_with(header_label))["lines"]]
+
+def get_header_line(df: pl.DataFrame, header_label: str):
+    line = get_header_lines(df, header_label)
+    assert len(line) == 1
+    return line[0]
+
+def parse_iono_corrections(df: pl.DataFrame):
+    for line in get_header_lines(df,"IONOSPHERIC CORR"):
+        yield {
+            "correction_type": line[0:4].strip(),
+            "parameters" : [float(line[index:index+12]) for index in range(5,5+12*4, 12)],
+        }
+
+def parse_time_scale_corrections(df: pl.DataFrame):
+    for line in get_header_lines(df, "TIME SYSTEM CORR"):
+        utc_identifier = line[57:59].strip()
+        yield {
+            "correction_type": line[0:4].strip(),
+            "a0": float(line[5:22].replace("D", "E")),
+            "a1": float(line[22:38].replace("D", "E")),
+            "reference_time_s": int(line[39:45]),
+            "reference_week": int(line[46:50]),
+            "satellite_id": line[51:56].strip(),
+            "utc_identifier": int(utc_identifier) if utc_identifier else None,
+        }
+
+def parse_leap_seconds(df: pl.DataFrame):
+    for line in get_header_lines(df, "LEAP SECONDS"):
+        fields = [line[index:index+6].strip() for index in range(0, 24, 6)]
+        current, future_or_past, week, day = (int(field) if field else None for field in fields)
+        yield {
+            "leap_seconds": current,
+            "future_or_past_leap_seconds": future_or_past,
+            "reference_week": week,
+            "reference_day": day,
+            "time_system": line[24:27].strip() or None,
+        }
+
 def parse_header(rinex_nav_file_path: Path) -> pl.DataFrame:
     lazy_header, _ = lazy_read(rinex_nav_file_path)
     df = lazy_header.collect()
-    return df
+    header = {
+        "format_version": get_header_line(df,"RINEX VERSION / TYPE")[0:9].strip(),
+        "file_type": get_header_line(df,"RINEX VERSION / TYPE")[20:21].strip(),
+        "satellite_system": get_header_line(df,"RINEX VERSION / TYPE")[40:41].strip(),
+        "name_of_program": get_header_line(df,"PGM / RUN BY / DATE")[0:19].strip(),
+        "name_of_agency": get_header_line(df,"PGM / RUN BY / DATE")[20:39].strip(),
+        "time_of_file_creation": get_header_line(df,"PGM / RUN BY / DATE")[40:59].strip(),
+        "comments": get_header_lines(df,"COMMENT"),
+        "iono_corrections" : list(parse_iono_corrections(df)),
+        "time_scale_corrections": list(parse_time_scale_corrections(df)),
+        "leap_seconds": list(parse_leap_seconds(df)),
+    }
+
+    assert header["format_version"] == "3.05"
+    return header
 
 
 def record_float_exprs(df_col: str, offset: int, n_floats: int):
