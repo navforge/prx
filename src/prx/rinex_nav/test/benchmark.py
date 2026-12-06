@@ -31,7 +31,8 @@ def generate_query(n_epochs=1):
         {
             "sv": sv_col,
             "signal": "C1C",
-            "query_time_isagpst": pd.Timestamp("2022-01-01T01:10:00.000000000") + offsets,
+            "query_time_isagpst": pd.Timestamp("2022-01-01T01:10:00.000000000")
+            + offsets,
         }
     )
     return query, n_ephemerides

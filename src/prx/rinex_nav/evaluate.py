@@ -1,6 +1,5 @@
 import logging
 from functools import lru_cache
-from typing import NamedTuple
 
 import pandas as pd
 import numpy as np
@@ -172,12 +171,6 @@ def augment_records(df: pl.DataFrame):
         ]
     )
     return df
-
-
-class Ephemerides(NamedTuple):
-    header: dict
-    source: Path
-    records: pd.DataFrame
 
 
 @lru_cache
