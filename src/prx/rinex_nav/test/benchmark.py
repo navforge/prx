@@ -1,5 +1,6 @@
 import logging
 
+import numpy as np
 import pandas as pd
 from pathlib import Path
 from prx.rinex_nav import evaluate as rinex_nav_evaluate
@@ -23,18 +24,16 @@ def generate_query(n_epochs=1):
     for _, constellation_df in df.groupby("constellation"):
         constellation_sats = constellation_df["sv"].unique()
         sats.extend(constellation_sats[0 : min(10, len(constellation_sats))])
-    query_template = pd.DataFrame(
+    sv_col = np.tile(np.asarray(sats, dtype=object), n_epochs)
+    offsets = pd.to_timedelta(np.repeat(np.arange(n_epochs), len(sats)), unit="s")
+
+    query = pd.DataFrame(
         {
-            "sv": sats,
+            "sv": sv_col,
             "signal": "C1C",
-            "query_time_isagpst": pd.Timestamp("2022-01-01T01:10:00.000000000"),
+            "query_time_isagpst": pd.Timestamp("2022-01-01T01:10:00.000000000") + offsets,
         }
     )
-    query = query_template.copy()
-    for i in range(1, n_epochs):
-        next_query = query_template.copy()
-        next_query["query_time_isagpst"] += pd.Timedelta(seconds=i)
-        query = pd.concat((query, next_query), axis=0)
     return query, n_ephemerides
 
 
