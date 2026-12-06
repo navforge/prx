@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import polars as pl
 from pathlib import Path
 
 from prx.rinex_nav.evaluate import (
@@ -747,7 +748,7 @@ def test_select_ephemerides():
             "TransTime": [9, 9, 100, 999],
         }
     )
-    ephemerides = set_time_of_validity(ephemerides)
+    ephemerides = set_time_of_validity(pl.from_pandas(ephemerides)).to_pandas()
     query = pd.DataFrame(
         {
             "sv": ["E01", "G01", "G01"],

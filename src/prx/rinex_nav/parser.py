@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 CONSTELLATIONS = ["G", "E", "C", "R", "I", "J", "S"]
 
+
 class EphemerisDataframeColumns(NamedTuple):
     # Maps ephemeris parameter names to RINEX record elements, see RINEX 3.05 Tables A6-A16.
     SVclockBias: str = "row_0_float_0"
@@ -68,30 +69,41 @@ def lazy_read(rinex_nav_file_path: Path) -> tuple[pl.LazyFrame, pl.LazyFrame]:
         quote_char=None,
         new_columns=["lines"],
         infer_schema=False,
-        missing_utf8_is_empty_string=True
+        missing_utf8_is_empty_string=True,
     ).with_row_index("i")
     last_header_row = (
         df.filter(pl.col("lines").str.contains("END OF HEADER"))
-        .select(pl.col("i").first()).collect()
+        .select(pl.col("i").first())
+        .collect()
         .item()
     )
     return df.slice(0, last_header_row), df.slice(last_header_row)
 
 
 def get_header_lines(df: pl.DataFrame, header_label: str):
-    return [line for line in df.filter(pl.col("lines").str.strip_chars().str.ends_with(header_label))["lines"]]
+    return [
+        line
+        for line in df.filter(
+            pl.col("lines").str.strip_chars().str.ends_with(header_label)
+        )["lines"]
+    ]
+
 
 def get_header_line(df: pl.DataFrame, header_label: str):
     line = get_header_lines(df, header_label)
     assert len(line) == 1
     return line[0]
 
+
 def parse_iono_corrections(df: pl.DataFrame):
-    for line in get_header_lines(df,"IONOSPHERIC CORR"):
+    for line in get_header_lines(df, "IONOSPHERIC CORR"):
         yield {
             "correction_type": line[0:4].strip(),
-            "parameters" : [float(line[index:index+12]) for index in range(5,5+12*4, 12)],
+            "parameters": [
+                float(line[index : index + 12]) for index in range(5, 5 + 12 * 4, 12)
+            ],
         }
+
 
 def parse_time_scale_corrections(df: pl.DataFrame):
     for line in get_header_lines(df, "TIME SYSTEM CORR"):
@@ -106,10 +118,13 @@ def parse_time_scale_corrections(df: pl.DataFrame):
             "utc_identifier": int(utc_identifier) if utc_identifier else None,
         }
 
+
 def parse_leap_seconds(df: pl.DataFrame):
     for line in get_header_lines(df, "LEAP SECONDS"):
-        fields = [line[index:index+6].strip() for index in range(0, 24, 6)]
-        current, future_or_past, week, day = (int(field) if field else None for field in fields)
+        fields = [line[index : index + 6].strip() for index in range(0, 24, 6)]
+        current, future_or_past, week, day = (
+            int(field) if field else None for field in fields
+        )
         yield {
             "leap_seconds": current,
             "future_or_past_leap_seconds": future_or_past,
@@ -118,18 +133,21 @@ def parse_leap_seconds(df: pl.DataFrame):
             "time_system": line[24:27].strip() or None,
         }
 
+
 def parse_header(rinex_nav_file_path: Path) -> pl.DataFrame:
     lazy_header, _ = lazy_read(rinex_nav_file_path)
     df = lazy_header.collect()
     header = {
-        "format_version": get_header_line(df,"RINEX VERSION / TYPE")[0:9].strip(),
-        "file_type": get_header_line(df,"RINEX VERSION / TYPE")[20:21].strip(),
-        "satellite_system": get_header_line(df,"RINEX VERSION / TYPE")[40:41].strip(),
-        "name_of_program": get_header_line(df,"PGM / RUN BY / DATE")[0:19].strip(),
-        "name_of_agency": get_header_line(df,"PGM / RUN BY / DATE")[20:39].strip(),
-        "time_of_file_creation": get_header_line(df,"PGM / RUN BY / DATE")[40:59].strip(),
-        "comments": get_header_lines(df,"COMMENT"),
-        "iono_corrections" : list(parse_iono_corrections(df)),
+        "format_version": get_header_line(df, "RINEX VERSION / TYPE")[0:9].strip(),
+        "file_type": get_header_line(df, "RINEX VERSION / TYPE")[20:21].strip(),
+        "satellite_system": get_header_line(df, "RINEX VERSION / TYPE")[40:41].strip(),
+        "name_of_program": get_header_line(df, "PGM / RUN BY / DATE")[0:19].strip(),
+        "name_of_agency": get_header_line(df, "PGM / RUN BY / DATE")[20:39].strip(),
+        "time_of_file_creation": get_header_line(df, "PGM / RUN BY / DATE")[
+            40:59
+        ].strip(),
+        "comments": get_header_lines(df, "COMMENT"),
+        "iono_corrections": list(parse_iono_corrections(df)),
         "time_scale_corrections": list(parse_time_scale_corrections(df)),
         "leap_seconds": list(parse_leap_seconds(df)),
     }
@@ -142,7 +160,14 @@ def record_float_exprs(df_col: str, offset: int, n_floats: int):
     float_field_length = 19
     # casting with strict=False allows for fields to be empty, otherwise casting to float fails on those fields; not all
     # fields are populated for all constellations
-    return  [pl.col(df_col).str.slice(offset+i_float*float_field_length,float_field_length).str.strip_chars().cast(pl.Float64, strict=False).alias(f"row_{df_col}_float_{i_float}") for i_float in range(0,n_floats)]
+    return [
+        pl.col(df_col)
+        .str.slice(offset + i_float * float_field_length, float_field_length)
+        .str.strip_chars()
+        .cast(pl.Float64, strict=False)
+        .alias(f"row_{df_col}_float_{i_float}")
+        for i_float in range(0, n_floats)
+    ]
 
 
 @timeit
@@ -150,33 +175,44 @@ def parse_records(rinex_nav_file_path: Path) -> pl.DataFrame:
     _, lazy_records = lazy_read(rinex_nav_file_path)
     df = lazy_records.collect().drop("i")
     # Assign record ID and row number within the record
-    df = df.with_columns(record_id=pl.col("lines").str.slice(0, 1).is_in(CONSTELLATIONS).cum_sum()).filter(pl.col("record_id") > 0).with_columns(
-            block_row=pl.int_range(0, pl.len()).over("record_id")
+    df = (
+        df.with_columns(
+            record_id=pl.col("lines").str.slice(0, 1).is_in(CONSTELLATIONS).cum_sum()
         )
+        .filter(pl.col("record_id") > 0)
+        .with_columns(block_row=pl.int_range(0, pl.len()).over("record_id"))
+    )
     df = df.pivot(
-            on="block_row",
-            index="record_id",
-            values="lines",
+        on="block_row",
+        index="record_id",
+        values="lines",
     ).drop("record_id")
     # Split into fields, these are the same for all constellations, although
     # they can mean different things
     exprs = [
-        pl.col("0").str.slice(0, 3).cast(pl.Categorical).alias("sv"),
-        pl.col("0").str.slice(0,1).cast(pl.Categorical).alias("constellation"),
-        pl.col("0").str.slice(1,2).cast(int).alias("prn"),
-        pl.col("0").str.slice(4,4).cast(int).alias("year"),
-        pl.col("0").str.slice(9,2).cast(int).alias("month"),
-        pl.col("0").str.slice(12,2).cast(int).alias("day"),
-        pl.col("0").str.slice(15,2).cast(int).alias("hour"),
-        pl.col("0").str.slice(18,2).cast(int).alias("minute"),
-        pl.col("0").str.slice(21,2).cast(int).alias("second"),
-        pl.datetime(*(pl.col("0").str.slice(o, n).cast(int) for o, n in [(4, 4), (9, 2), (12, 2), (15, 2), (18, 2), (21, 2)])).alias("time"),
-        *record_float_exprs("0",  23,3),
+        pl.col("0").str.slice(0, 3).cast(str).alias("sv"),
+        pl.col("0").str.slice(0, 1).cast(str).alias("constellation"),
+        pl.col("0").str.slice(1, 2).cast(int).alias("prn"),
+        pl.col("0").str.slice(4, 4).cast(int).alias("year"),
+        pl.col("0").str.slice(9, 2).cast(int).alias("month"),
+        pl.col("0").str.slice(12, 2).cast(int).alias("day"),
+        pl.col("0").str.slice(15, 2).cast(int).alias("hour"),
+        pl.col("0").str.slice(18, 2).cast(int).alias("minute"),
+        pl.col("0").str.slice(21, 2).cast(int).alias("second"),
+        pl.datetime(
+            *(
+                pl.col("0").str.slice(o, n).cast(int)
+                for o, n in [(4, 4), (9, 2), (12, 2), (15, 2), (18, 2), (21, 2)]
+            ),
+            time_unit="ns",
+        ).alias("time"),
+        *record_float_exprs("0", 23, 3),
     ]
     for record_row in range(1, 8):
-        exprs.extend(record_float_exprs(str(record_row),  4,4))
-    df = df.with_columns(*exprs).drop((str(col) for col in range(0,8)))
+        exprs.extend(record_float_exprs(str(record_row), 4, 4))
+    df = df.with_columns(*exprs).drop((str(col) for col in range(0, 8)))
     return df
+
 
 def parse(file_path):
     header = parse_header(file_path)
