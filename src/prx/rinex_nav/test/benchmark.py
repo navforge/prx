@@ -67,7 +67,7 @@ if __name__ == "__main__":
     )[["func", "tottime"]]
     df["function"] = df["func"].apply(lambda x: getattr(x, "co_name", None))
     df["file"] = df["func"].apply(lambda x: getattr(x, "co_filename", None))
-    df = df[df["function"].notnull() & df["file"].str.contains(r"prx/src/prx")]
+    df = df[df["function"].notnull() & df["file"].str.contains(r"prx[/\\]src[/\\]prx")]
     not_interesting = ["timeit_wrapper", "<genexpr>"]
     df = df[~df["function"].isin(not_interesting)]
     df = df.drop(columns=["func"])
