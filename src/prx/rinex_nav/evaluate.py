@@ -671,6 +671,19 @@ def compute(
     #   - signal
     #   - sv
     #   - query_time_isagpst
+    columns_to_keep = [
+        "sv",
+        "sat_pos_x_m",
+        "sat_pos_y_m",
+        "sat_pos_z_m",
+        "sat_vel_x_mps",
+        "sat_vel_y_mps",
+        "sat_vel_z_mps",
+        "query_time_isagpst",
+        "ephemeris_hash",
+        "health_flag",
+        "relativistic_clock_effect_m",
+    ]
     rinex_nav_file_path = Path(rinex_nav_file_path)
     ephemerides = parse_rinex_nav_file(rinex_nav_file_path)
     # Group delays and clock offsets can be signal-specific, so we need to match ephemerides to code signals,
@@ -678,6 +691,16 @@ def compute(
     # Example: Galileo transmits E5a clock and group delay parameters in the F/NAV message, but parameters for other
     # signals in the I/NAV message
     per_signal_query = select_ephemerides(ephemerides, per_signal_query)
+    # if no valid ephemerides correspond to the query, return nan values
+    if per_signal_query["ephemeris_valid"].sum() == 0:
+        columns_to_keep += ["sat_clock_offset_m", "sat_clock_drift_mps"]
+        if "signal" in per_signal_query.columns:
+            columns_to_keep = ["signal", "sat_code_bias_m"] + columns_to_keep
+        per_signal_query.loc[~per_signal_query.ephemeris_valid, columns_to_keep] = (
+            np.nan
+        )
+        per_signal_query = per_signal_query[columns_to_keep].reset_index(drop=True)
+        return per_signal_query
 
     # compute satellite clock bias
     if is_query_corrected_by_sat_clock_offset:
@@ -724,19 +747,6 @@ def compute(
     ].apply(evaluate_orbit)
     per_sat_eph_query = per_sat_eph_query.reset_index(drop=True)
     per_sat_eph_query["health_flag"] = extract_health_flag_from_query(per_sat_eph_query)
-    columns_to_keep = [
-        "sv",
-        "sat_pos_x_m",
-        "sat_pos_y_m",
-        "sat_pos_z_m",
-        "sat_vel_x_mps",
-        "sat_vel_y_mps",
-        "sat_vel_z_mps",
-        "query_time_isagpst",
-        "ephemeris_hash",
-        "health_flag",
-        "relativistic_clock_effect_m",
-    ]
     per_sat_eph_query = per_sat_eph_query[columns_to_keep]
     # Merge the computed satellite states into the larger signal-specific query dataframe
     per_signal_query = per_signal_query.merge(
