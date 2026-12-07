@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import polars as pl
 from collections import defaultdict
 
 cGpstUtcEpoch = pd.Timestamp(np.datetime64("1980-01-06T00:00:00.000000000"))
@@ -108,15 +109,18 @@ constellation_2_system_time_scale = {
     "I": "IRNSST",
 }
 
-# Validity interval w.r.t. ephemeris reference time, e.g. GPS's ToE.
+# Validity interval w.r.t. ephemeris reference time, e.g. GPS's t_oe.
 constellation_2_ephemeris_validity_interval = {
-    "G": [pd.Timedelta(-2, "hours"), pd.Timedelta(2, "hours")],
-    "S": [pd.Timedelta(-2, "hours"), pd.Timedelta(2, "hours")],
-    "E": [pd.Timedelta(-2, "hours"), pd.Timedelta(2, "hours")],
-    "C": [pd.Timedelta(-1, "hours"), pd.Timedelta(1, "hours")],
-    "R": [pd.Timedelta(0, "hours"), pd.Timedelta(2 * 0.5, "hours")],
-    "J": [pd.Timedelta(-1, "hours"), pd.Timedelta(1, "hours")],
-    "I": [pd.Timedelta(-1, "hours"), pd.Timedelta(1, "hours")],
+    "G": [pl.duration(hours=-2, time_unit="ns"), pl.duration(hours=2, time_unit="ns")],
+    "S": [pl.duration(hours=-2, time_unit="ns"), pl.duration(hours=2, time_unit="ns")],
+    "E": [pl.duration(hours=-2, time_unit="ns"), pl.duration(hours=2, time_unit="ns")],
+    "C": [pl.duration(hours=-1, time_unit="ns"), pl.duration(hours=1, time_unit="ns")],
+    "R": [
+        pl.duration(hours=0, time_unit="ns"),
+        pl.duration(minutes=2 * 30, time_unit="ns"),
+    ],
+    "J": [pl.duration(hours=-1, time_unit="ns"), pl.duration(hours=1, time_unit="ns")],
+    "I": [pl.duration(hours=-1, time_unit="ns"), pl.duration(hours=1, time_unit="ns")],
 }
 
 system_time_scale_rinex_utc_epoch = {
