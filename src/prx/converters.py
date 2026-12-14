@@ -1,4 +1,5 @@
 import logging
+import os
 from pathlib import Path
 import itertools
 import gzip
@@ -14,7 +15,7 @@ from prx.util import (
 log = logging.getLogger(__name__)
 
 
-def compressed_to_uncompressed(file: Path):
+def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
     assert file.exists(), "File does not exist"
     if str(file).endswith(".gz"):
         uncompressed_file = Path(str(file).replace(".gz", ""))
@@ -22,6 +23,8 @@ def compressed_to_uncompressed(file: Path):
             with open(uncompressed_file, "wb") as output_file:
                 output_file.write(compressed_file.read())
         log.info(f"Uncompressed {file} to {uncompressed_file}")
+        if remove_uncompressed:
+            os.remove(uncompressed_file)
         return uncompressed_file
     if str(file).endswith(".zip"):
         with zipfile.ZipFile(file, mode="r") as archive:
@@ -31,6 +34,8 @@ def compressed_to_uncompressed(file: Path):
             uncompressed_file = file.parent.joinpath(archive.namelist()[0])
             archive.extract(uncompressed_file.name, uncompressed_file.parent)
         log.info(f"Uncompressed {file} to {uncompressed_file}")
+        if remove_uncompressed:
+            os.remove(uncompressed_file)
         return uncompressed_file
     return None
 
