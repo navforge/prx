@@ -194,10 +194,9 @@ def update_local_database(mid_day_start: pd.Timestamp, mid_day_end: pd.Timestamp
     while day <= mid_day_end:
         nav_file = get_local_ephemerides(day)
         if nav_file is None:
-            local_file = try_downloading_ephemerides(
+            try_downloading_ephemerides(
                 day, nav_file_folder(day, nav_file_database_folder())
             )
-            prx.util.try_repair_with_gfzrnx(local_file)
         day += pd.Timedelta(1, unit="days")
 
 

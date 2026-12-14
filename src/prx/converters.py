@@ -24,7 +24,7 @@ def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
                 output_file.write(compressed_file.read())
         log.info(f"Uncompressed {file} to {uncompressed_file}")
         if remove_uncompressed:
-            os.remove(uncompressed_file)
+            os.remove(file)
         return uncompressed_file
     if str(file).endswith(".zip"):
         with zipfile.ZipFile(file, mode="r") as archive:
@@ -35,7 +35,7 @@ def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
             archive.extract(uncompressed_file.name, uncompressed_file.parent)
         log.info(f"Uncompressed {file} to {uncompressed_file}")
         if remove_uncompressed:
-            os.remove(uncompressed_file)
+            os.remove(file)
         return uncompressed_file
     return None
 
