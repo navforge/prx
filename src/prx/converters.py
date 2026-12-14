@@ -15,7 +15,7 @@ from prx.util import (
 log = logging.getLogger(__name__)
 
 
-def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
+def compressed_to_uncompressed(file: Path):
     assert file.exists(), "File does not exist"
     if str(file).endswith(".gz"):
         uncompressed_file = Path(str(file).replace(".gz", ""))
@@ -23,8 +23,6 @@ def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
             with open(uncompressed_file, "wb") as output_file:
                 output_file.write(compressed_file.read())
         log.info(f"Uncompressed {file} to {uncompressed_file}")
-        if remove_uncompressed:
-            os.remove(file)
         return uncompressed_file
     if str(file).endswith(".zip"):
         with zipfile.ZipFile(file, mode="r") as archive:
@@ -34,8 +32,6 @@ def compressed_to_uncompressed(file: Path, remove_uncompressed: bool=False):
             uncompressed_file = file.parent.joinpath(archive.namelist()[0])
             archive.extract(uncompressed_file.name, uncompressed_file.parent)
         log.info(f"Uncompressed {file} to {uncompressed_file}")
-        if remove_uncompressed:
-            os.remove(file)
         return uncompressed_file
     return None
 
