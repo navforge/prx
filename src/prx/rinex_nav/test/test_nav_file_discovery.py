@@ -11,9 +11,8 @@ from prx.converters import compressed_to_uncompressed
 from prx.rinex_nav import nav_file_discovery as aux
 import georinex
 
-from prx.rinex_nav.nav_file_discovery import (
-    check_iono_corr_availability,
-    try_downloading_ephemerides,
+from prx.remote_calls.igs import (
+    download_ephemerides,
 )
 
 
@@ -53,7 +52,7 @@ def test_find_local_ephemeris_file(set_up_test):
     assert isinstance(aux_files, dict)
 
 
-def test_download_remote_ephemeris_files(set_up_test):
+def test_download_auxiliary_files(set_up_test):
     os.remove(set_up_test["test_nav_file"])
     aux_files = aux.discover_or_download_auxiliary_files(set_up_test["test_obs_file"])
     assert isinstance(aux_files, dict)
@@ -119,10 +118,6 @@ def test_use_local_nav(set_up_test):
     assert new_local_file.name == aux_files["broadcast_ephemerides"][0].name
 
 
-def test_iono_corr_availability(set_up_test):
-    assert check_iono_corr_availability(set_up_test["test_nav_file"])
-
-
 def test_choose_correct_file_if_iono_corr_not_availabile(set_up_test):
     # For doy 069 of year 2021, the BRDC file does not contain iono corr, but BRDM does
     # Therefore, the downloaded file shall be BRDM
@@ -130,7 +125,7 @@ def test_choose_correct_file_if_iono_corr_not_availabile(set_up_test):
     # use test folder as download directory
     local_folder = set_up_test["test_nav_file"].parent
 
-    downloaded_file = try_downloading_ephemerides(
+    downloaded_file = download_ephemerides(
         pd.Timestamp("2021-03-10 12:00:00"), local_folder
     )
     assert downloaded_file.exists()

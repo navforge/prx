@@ -17,10 +17,6 @@ from prx.util import is_rinex_3_nav_file
 
 log = logging.getLogger(__name__)
 
-IGS_FTP_SERVER = {  # add other FTP server in case ESA server is down or removed
-    # ftp_server_address: root_dir_of_daily_data
-    "gssc.esa.int": "/gnss/data/daily/",
-}
 
 def nav_file_has_iono_corrections(file: Path):
     uncompressed_file = compressed_to_uncompressed(file)
