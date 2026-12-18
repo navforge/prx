@@ -1,0 +1,1 @@
+src/prx/remote_calls/test/test_data/BRDC00IGS_R_20220010000_01D_MN_header_and_one_ephemeris.rnx.gz filter=lfs diff=lfs merge=lfs -text
