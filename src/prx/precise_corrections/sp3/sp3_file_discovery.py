@@ -12,9 +12,9 @@ from pathlib import Path
 
 import georinex
 import pandas as pd
-import urllib
 
 from prx import converters, util
+from prx.remote_calls.igs import download_remote_file
 from prx.util import timestamp_to_mid_day, timestamp_to_gps_week_and_dow
 
 log = logging.getLogger(__name__)
@@ -129,10 +129,8 @@ def try_downloading_sp3_ftp(gps_week: int, folder: Path, file: str) -> Path | No
     else:
         remote_folder = f"/gnss/products/{gps_week}/mgex"
     ftp_file = f"ftp://{server}/{remote_folder}/{file}"
-    local_compressed_file = folder / file
-    urllib.request.urlretrieve(ftp_file, local_compressed_file)
-    if not local_compressed_file.exists():
-        log.warning(f"Could not download {ftp_file}")
+    local_compressed_file = download_remote_file(ftp_file, folder)
+    if local_compressed_file is None:
         return None
     local_file = converters.compressed_to_uncompressed(local_compressed_file)
     os.remove(local_compressed_file)

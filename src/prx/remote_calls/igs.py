@@ -1,4 +1,5 @@
 import logging
+import tempfile
 from pathlib import Path
 from typing import Generator
 
@@ -41,24 +42,17 @@ def remote_navigation_file_paths(mid_day: pd.Timestamp):
     return paths
 
 
-def download_all_available_navigation_file(
-    mid_day: pd.Timestamp, local_folder: Path
-) -> list[Path]:
-    return list(_download_navigation_files(mid_day, local_folder))
-
-
 def download_first_available_navigation_file(
     mid_day: pd.Timestamp, local_folder: Path
 ) -> Path:
-    return next(_download_navigation_files(mid_day, local_folder))
+    return next(download_navigation_files(mid_day, local_folder))
 
 
-def _download_navigation_files(
+def download_navigation_files(
     mid_day: pd.Timestamp, local_folder: Path
 ) -> Generator[Path]:
     for url in remote_navigation_file_paths(mid_day):
         local_file = download_remote_file(url, local_folder)
-        urllib.request.urlretrieve(url, local_file)
         if not local_file.exists():
             continue
         if local_file is not None:
@@ -75,11 +69,14 @@ def _download_navigation_files(
 def download_remote_file(url: str, local_destination_folder: Path):
     try:
         local_file = local_destination_folder / url.split("/")[-1]
-        urllib.request.urlretrieve(url, local_file)
-        if local_file.exists():
-            log.info(f"Downloaded {url} to {local_file}")
-            return local_file
-        return None
+        with tempfile.TemporaryDirectory(
+            dir=local_destination_folder, prefix=".download_"
+        ) as temporary_folder:
+            temporary_file = Path(temporary_folder) / "partial"
+            urllib.request.urlretrieve(url, temporary_file)
+            temporary_file.replace(local_file)
+        log.info(f"Downloaded {url} to {local_file}")
+        return local_file
     except Exception as e:
         log.error(f"Could not download broadcast ephemerides file {url}: {e}")
         return None
