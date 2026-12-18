@@ -42,6 +42,7 @@ def test_extract_gps_week():
     assert gps_week == expected_returns
 
 
+@pytest.mark.makes_remote_calls
 def test_download_if_not_local(set_up_test):
     """
     Tests that the ANTEX file is downloaded when no local file is available,
@@ -78,6 +79,7 @@ def test_download_if_not_local(set_up_test):
     assert downloaded_atx is not None
 
 
+@pytest.mark.makes_remote_calls
 def test_download_if_remote_is_newer(set_up_test):
     """
     Tests that the ANTEX file is downloaded when the remote file has a newer GPS week

@@ -6,11 +6,11 @@ import re
 
 import georinex
 import pandas as pd
-import urllib
 import fnmatch
 
 from prx import converters
 from prx import util
+from prx.remote_calls.igs import download_remote_file
 from prx.util import timestamp_to_mid_day
 
 """
@@ -115,13 +115,7 @@ def try_downloading_atx_ftp(file: str, folder: Path) -> Path | None:
     server = "gssc.esa.int"
     remote_folder = "/igs/station/general"
     ftp_file = f"ftp://{server}/{remote_folder}/{file}"
-    local_file = folder / file
-    urllib.request.urlretrieve(ftp_file, local_file)
-    if not local_file.exists():
-        log.warning(f"Could not download {ftp_file}")
-        return None
-    log.info(f"Downloaded ANTEX file {ftp_file}")
-    return Path(local_file)
+    return download_remote_file(ftp_file, folder)
 
 
 def get_atx_file(date: pd.Timestamp, db_folder=atx_file_database_folder()) -> Path:
@@ -137,7 +131,7 @@ def get_atx_file(date: pd.Timestamp, db_folder=atx_file_database_folder()) -> Pa
                     f"No ANTEX file found for the target GPS week {gps_week} — using the most recent available instead."
                 )
             return atx_file
-    if latest_atx_remote:
+    if latest_atx_remote and latest_atx_local:
         if latest_atx_remote.name == latest_atx_local.name:
             return latest_atx_local
         elif extract_gps_week(latest_atx_remote) > extract_gps_week(latest_atx_local):
