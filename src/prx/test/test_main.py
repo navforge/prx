@@ -375,6 +375,7 @@ def test_spp_lsq_tlse_single_freq(input_for_test_tlse):
         assert np.max(np.abs(velocity_offset)) < 3e-2
 
 
+@pytest.mark.makes_remote_calls
 def test_spp_lsq_tlse_with_precise_corrections(input_for_test_tlse):
     """
     Use iono-free combinations considered by IGS conventions (CODE Analysis Center):
@@ -607,6 +608,7 @@ def test_prx_level_2(input_for_test_tlse):
     )
 
 
+@pytest.mark.makes_remote_calls
 def test_prx_level_3(input_for_test_tlse):
     main.process(observation_file_path=input_for_test_tlse, prx_level=3)
     expected_prx_file = Path(str(input_for_test_tlse).replace("crx.gz", "csv"))

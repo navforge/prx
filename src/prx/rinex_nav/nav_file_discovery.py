@@ -1,17 +1,13 @@
 import argparse
 import logging
-import os
 import re
 from pathlib import Path
 import georinex
-import urllib.request
-import urllib.error
 import pandas as pd
-import prx.util
-import ftplib
 
 from prx import converters, util
 from prx.converters import anything_to_rinex_3
+from prx.remote_calls.igs import download_first_available_navigation_file
 from prx.util import timestamp_to_mid_day
 from prx.util import is_rinex_3_nav_file
 
@@ -70,7 +66,7 @@ def update_local_database(mid_day_start: pd.Timestamp, mid_day_end: pd.Timestamp
     while day <= mid_day_end:
         nav_file = get_local_ephemerides(day)
         if nav_file is None:
-            download_ephemerides(
+            download_first_available_navigation_file(
                 day, nav_file_folder(day, nav_file_database_folder())
             )
         day += pd.Timedelta(1, unit="days")

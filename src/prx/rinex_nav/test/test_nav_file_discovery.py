@@ -12,7 +12,7 @@ from prx.rinex_nav import nav_file_discovery as aux
 import georinex
 
 from prx.remote_calls.igs import (
-    download_ephemerides,
+    download_first_available_navigation_file,
 )
 
 
@@ -52,6 +52,7 @@ def test_find_local_ephemeris_file(set_up_test):
     assert isinstance(aux_files, dict)
 
 
+@pytest.mark.makes_remote_calls
 def test_download_auxiliary_files(set_up_test):
     os.remove(set_up_test["test_nav_file"])
     aux_files = aux.discover_or_download_auxiliary_files(set_up_test["test_obs_file"])
@@ -69,6 +70,7 @@ def test_command_line_call(set_up_test):
     assert result.returncode == 0
 
 
+@pytest.mark.makes_remote_calls
 def test_wrong_name_for_local_nav(set_up_test):
     """
     Create a file in the same folder that has a non-conventional RNX3 NAV filename.
@@ -83,6 +85,7 @@ def test_wrong_name_for_local_nav(set_up_test):
     assert "20230010000_01D_MN.rnx" in aux_files["broadcast_ephemerides"][0].name
 
 
+@pytest.mark.makes_remote_calls
 def test_use_local_nav(set_up_test):
     """
     If the OBS file's folder contains a valid NAV file, prx should choose that file rather
@@ -118,6 +121,7 @@ def test_use_local_nav(set_up_test):
     assert new_local_file.name == aux_files["broadcast_ephemerides"][0].name
 
 
+@pytest.mark.makes_remote_calls
 def test_choose_correct_file_if_iono_corr_not_availabile(set_up_test):
     # For doy 069 of year 2021, the BRDC file does not contain iono corr, but BRDM does
     # Therefore, the downloaded file shall be BRDM
@@ -125,8 +129,8 @@ def test_choose_correct_file_if_iono_corr_not_availabile(set_up_test):
     # use test folder as download directory
     local_folder = set_up_test["test_nav_file"].parent
 
-    downloaded_file = download_ephemerides(
+    downloaded_file = download_first_available_navigation_file(
         pd.Timestamp("2021-03-10 12:00:00"), local_folder
     )
     assert downloaded_file.exists()
-    assert downloaded_file.name == "BRDM00DLR_S_20210690000_01D_MN.rnx"
+    assert downloaded_file.name == "BRDM00DLR_S_20210690000_01D_MN.rnx.gz"

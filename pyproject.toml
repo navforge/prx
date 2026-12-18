@@ -31,6 +31,9 @@ prx = "prx:main"
 [tool.pytest]
 log_cli_level = "INFO"
 log_cli = true
+markers = [
+    "makes_remote_calls: test needs network access, or may need it if local file databases are empty",
+]
 
 [tool.uv]
 package = true
