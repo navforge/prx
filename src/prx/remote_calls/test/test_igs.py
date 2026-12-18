@@ -43,4 +43,8 @@ def test_download_remote_file(tmp_path_factory):
 
 
 def test_iono_corr_availability():
-    assert nav_file_has_iono_corrections(Path(__file__).parent / "test_data" / "BRDC00IGS_R_20220010000_01D_MN_header_and_one_ephemeris.rnx.gz")
+    assert nav_file_has_iono_corrections(
+        Path(__file__).parent
+        / "test_data"
+        / "BRDC00IGS_R_20220010000_01D_MN_header_and_one_ephemeris.rnx.gz"
+    )
