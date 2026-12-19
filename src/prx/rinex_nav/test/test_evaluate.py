@@ -7,7 +7,7 @@ from prx.constants import cNanoSecondsPerSecond
 from prx.rinex_nav.evaluate import (
     select_ephemerides,
     set_time_of_validity,
-    parse_rinex_nav_file,
+    parse_rinex_nav_file, FnavOrInav, records_schema,
 )
 from prx.rinex_obs.parser import parse_rinex_obs_file
 from prx.precise_corrections.sp3 import evaluate as sp3_evaluate
@@ -733,47 +733,37 @@ def test_bds_group_delay(input_for_test):
 
 
 def test_select_ephemerides():
-    ephemerides = pd.DataFrame(
+    ephemerides = pl.DataFrame(
         {
             "sv": ["E01", "G01", "G01", "G01"],
             "constellation": ["E", "G", "G", "G"],
-            "ephemeris_reference_time_isagpst": [
-                pd.Timedelta("10s"),
-                pd.Timedelta("10s"),
-                pd.Timedelta("101s"),
-                pd.Timedelta("1000s"),
-            ],
-            "clock_reference_time_isagpst": [
-                pd.Timedelta("10s"),
-                pd.Timedelta("10s"),
-                pd.Timedelta("101s"),
-                pd.Timedelta("1000s"),
-            ],
-            "fnav_or_inav": ["fnav", "", "", ""],
+            "ephemeris_reference_time_isagpst": np.array([10, 10, 101, 1000,
+            ], dtype="timedelta64[s]").astype("timedelta64[ns]"),
+            "clock_reference_time_isagpst": np.array([10, 10, 101, 1000,
+            ], dtype="timedelta64[s]").astype("timedelta64[ns]"),
+            "fnav_or_inav": pl.Series([FnavOrInav.FNAV, FnavOrInav.NOT_GALILEO, FnavOrInav.NOT_GALILEO, FnavOrInav.NOT_GALILEO], dtype=pl.Int32),
             "ephemeris_hash": [1, 2, 3, 4],
             "TransTime": [9, 9, 100, 999],
-        }
+        },
+        schema=records_schema,
+
     )
-    ephemerides = set_time_of_validity(pl.from_pandas(ephemerides)).to_pandas()
-    query = pd.DataFrame(
+    ephemerides = set_time_of_validity(ephemerides)
+    query = pl.DataFrame(
         {
             "sv": ["E01", "G01", "G01"],
-            "query_time_isagpst": [
-                pd.Timedelta("100s"),
-                pd.Timedelta("50s"),
-                pd.Timedelta("90s"),
-            ],
+            "query_time_isagpst": np.array([10, 50, 90,], dtype="timedelta64[s]").astype("timedelta64[ns]"),
             "signal": ["C5X", "C1C", "C1C"],
         }
     )
     query_with_ephemerides = select_ephemerides(ephemerides, query)
-    query_with_ephemerides = query_with_ephemerides.sort_values(
+    query_with_ephemerides = query_with_ephemerides.sort(
         by=["sv", "query_time_isagpst"]
-    ).reset_index(drop=True)
-    assert query_with_ephemerides.query_time_isagpst.equals(
-        pd.Series([pd.Timedelta("100s"), pd.Timedelta("50s"), pd.Timedelta("90s")])
     )
-    assert query_with_ephemerides.ephemeris_hash.equals(pd.Series([1, 2, 2]))
+    assert query_with_ephemerides["query_time_isagpst"].equals(
+        pl.Series(np.array([10, 50, 90, ], dtype="timedelta64[s]").astype("timedelta64[ns]"))
+    )
+    assert query_with_ephemerides["ephemeris_hash"].equals(pl.Series([1, 2, 2]))
 
 
 def test_compute_health_flag(input_for_test_2):

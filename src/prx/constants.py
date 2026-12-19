@@ -8,10 +8,10 @@ from collections import defaultdict
 cGpstUtcEpoch = pd.Timestamp(np.datetime64("1980-01-06T00:00:00.000000000"))
 cBdtUtcEpoch = pd.Timestamp(np.datetime64("2006-01-01T00:00:00.000000000"))
 
-cNanoSecondsPerSecond = 1e9
-cMicrosecondsPerSecond = 1e6
-cSecondsPerDay = 86400
-cSecondsPerMinute = 60
+cNanoSecondsPerSecond = int(1e9)
+cMicrosecondsPerSecond = int(1e6)
+cSecondsPerDay = int(86400)
+cSecondsPerMinute = int(60)
 cSecondsPerHour = 60 * cSecondsPerMinute
 cSecondsPerWeek = 7 * cSecondsPerDay
 cNanoSecondsPerWeek = cSecondsPerWeek * cNanoSecondsPerSecond

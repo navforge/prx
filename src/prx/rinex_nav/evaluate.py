@@ -1,5 +1,5 @@
 import logging
-from enum import Enum
+from enum import Enum, IntEnum
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -42,7 +42,17 @@ CONSTELLATION_TO_ORBIT_TYPE = {
     "I": "irnss",
 }
 
-class FnavOrInav(Enum):
+records_schema = {
+    "sv": pl.String,
+    "constellation": pl.String,
+    "ephemeris_reference_time_isagpst": pl.Duration("ns"),
+    "clock_reference_time_isagpst": pl.Duration("ns"),
+    "fnav_or_inav": pl.Int32,
+    "ephemeris_hash": pl.Int64,
+    "TransTime": pl.Int64,
+}
+
+class FnavOrInav(IntEnum):
     FNAV = 1
     INAV = 2
     NOT_GALILEO = 3
