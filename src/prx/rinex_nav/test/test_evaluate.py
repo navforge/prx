@@ -3,6 +3,7 @@ import pandas as pd
 import polars as pl
 from pathlib import Path
 
+from prx.constants import cNanoSecondsPerSecond
 from prx.rinex_nav.evaluate import (
     select_ephemerides,
     set_time_of_validity,
@@ -150,8 +151,8 @@ def test_expired_ephemeris_yields_nans(input_for_test):
     pass
 
 
-def generate_sat_query(sat_state_query_time_isagpst):
-    query = pd.DataFrame(
+def generate_sat_query(sat_state_query_time_isagpst: np.datetime64):
+    query = pl.DataFrame(
         [
             # Multiple satellites with ephemerides provided as Kepler orbits
             # Two Beidou GEO (from http://www.csno-tarc.cn/en/system/constellation)
@@ -188,12 +189,12 @@ def generate_sat_query(sat_state_query_time_isagpst):
                 "signal": "C1C",
                 "query_time_isagpst": sat_state_query_time_isagpst,
             },
-            # Query one GPS satellite at two different times to cover that case
+            # Query one of the GPS satellites at two different times to cover that case
             {
                 "sv": "G15",
                 "signal": "C1C",
                 "query_time_isagpst": sat_state_query_time_isagpst
-                + pd.Timedelta(seconds=1),
+                + np.timedelta64(int(cNanoSecondsPerSecond), "ns"),
             },
             # Two Galileo
             {
@@ -240,18 +241,23 @@ def generate_sat_query(sat_state_query_time_isagpst):
                 "signal": "C1C",
                 "query_time_isagpst": sat_state_query_time_isagpst,
             },
-        ]
+        ],
+        schema={
+            "sv": pl.String,
+            "signal": pl.String,
+            "query_time_isagpst": pl.Datetime("ns"),
+        },
     )
     return query
 
 
 def test_compare_to_sp3(input_for_test):
     rinex_nav_file = converters.compressed_to_uncompressed(input_for_test["nav"])
-    query = generate_sat_query(pd.Timestamp("2022-01-01T01:10:00.000000000"))
+    query = generate_sat_query(np.datetime64("2022-01-01T01:10:00", "ns"))
     # We have no SP3 reference solutions for SBAS satellites, so remove them from the query
-    query = query[~query.sv.str.startswith("S")]
+    query = query.filter(~pl.col("sv").str.starts_with("S"))
     query_col = ["sv", "signal", "query_time_isagpst"]
-    rinex_sat_states = rinex_nav_evaluate.compute_parallel(rinex_nav_file, query.copy())
+    rinex_sat_states = rinex_nav_evaluate.compute(rinex_nav_file, query)
     rinex_sat_states = (
         rinex_sat_states.sort_values(by=query_col)
         .sort_index(axis=1)

@@ -1,5 +1,6 @@
 import logging
 from functools import lru_cache
+from typing import NamedTuple
 
 import pandas as pd
 import numpy as np
@@ -173,25 +174,18 @@ def augment_records(df: pl.DataFrame):
     return df
 
 
+class NavFile(NamedTuple):
+    records: pl.DataFrame
+    header: dict
+    source: Path
+    ionospheric_corr_GPS: list
+
+
 @lru_cache
-def cached_load(rinex_file_path: Path, file_hash: str):
+def cached_load(rinex_file_path: Path, file_hash: str) -> NavFile:
     try_repair_with_gfzrnx(rinex_file_path)
     header, df = parser.parse(rinex_file_path)
     df = augment_records(df)
-    # Convert to pandas until the ephemeris evaluation is converted to polars
-    derived_columns = {"SVclockDrift", "SVclockDriftRate"}
-    df = (
-        df.with_columns(
-            [
-                pl.col(block_name).alias(column_name)
-                for column_name, block_name in edf._asdict().items()
-                if column_name not in derived_columns
-            ]
-        )
-        .drop(list(edf._asdict().values()))
-        .to_pandas()
-    )
-    df.attrs["source"] = rinex_file_path
     gpsa = [
         cor["parameters"]
         for cor in header["iono_corrections"]
@@ -202,12 +196,16 @@ def cached_load(rinex_file_path: Path, file_hash: str):
         for cor in header["iono_corrections"]
         if cor["correction_type"] == "GPSB"
     ][0]
-    df.attrs["ionospheric_corr_GPS"] = gpsa + gpsb
-    return df
+    return NavFile(
+        source=rinex_file_path,
+        header=header,
+        records=df,
+        ionospheric_corr_GPS=gpsa + gpsb,
+    )
 
 
 @timeit
-def parse_rinex_nav_file(rinex_file: Path):
+def parse_rinex_nav_file(rinex_file: Path) -> NavFile:
     t0 = pd.Timestamp.now()
     file_content_hash = util.hash_of_file_content(rinex_file)
     hash_time = pd.Timestamp.now() - t0
@@ -609,17 +607,22 @@ def compute_gal_inav_fnav_indicators(df):
 
 @timeit
 def select_ephemerides(df, query):
-    df = df[df.ephemeris_reference_time_isagpst.notna()]
-    query = query.sort_values(by="query_time_isagpst")
-    df = df.sort_values(by="ephemeris_reference_time_isagpst")
-    # Add fnav/inav indicator to query for to select the FNAV ephemeris for E5b signals, and INAV for other signals
-    query["fnav_or_inav"] = ""
-    query.loc[
-        (query.sv.str[0] == "E") & (query.signal.str[1] == "5"), "fnav_or_inav"
-    ] = "fnav"
-    query.loc[
-        (query.sv.str[0] == "E") & (query.signal.str[1] != "5"), "fnav_or_inav"
-    ] = "inav"
+    df = df.drop_nulls(subset="ephemeris_reference_time_isagpst")
+    query = query.sort(by="query_time_isagpst")
+    df = df.sort(by="ephemeris_reference_time_isagpst")
+    # Add Galileo fnav/inav indicator to query for to select the FNAV ephemeris for E5b signals, and INAV for other signals
+    is_fnav = (pl.col("sv").str.slice(0, 1) == "E") & (
+        pl.col("signal").str.slice(1, 1) == "5"
+    )
+    is_inav = (pl.col("sv").str.slice(0, 1) == "E") & (
+        pl.col("signal").str.slice(1, 1) != "5"
+    )
+    query = query.with_columns(
+        fnav_or_inav=pl.when(is_fnav)
+        .then(pl.lit("fnav"))
+        .when(is_inav)
+        .then(pl.lit("inav"))
+    )
     query = pd.merge_asof(
         query,
         df,
@@ -705,15 +708,11 @@ def compute_parallel(
 
 
 def compute(
-    rinex_nav_file_path, per_signal_query, is_query_corrected_by_sat_clock_offset=False
+    rinex_nav_file_path: Path,
+    per_signal_query: pl.DataFrame,
+    is_query_corrected_by_sat_clock_offset=False,
 ):
     query_columns = per_signal_query.columns
-    # per_signal_query is a pd.DataFrame with the following columns
-    #   - time_of_reception_in_receiver_time
-    #   - observation_value
-    #   - signal
-    #   - sv
-    #   - query_time_isagpst
     columns_to_keep = [
         "sv",
         "sat_pos_x_m",
@@ -733,7 +732,7 @@ def compute(
     # not only to satellites
     # Example: Galileo transmits E5a clock and group delay parameters in the F/NAV message, but parameters for other
     # signals in the I/NAV message
-    per_signal_query = select_ephemerides(ephemerides, per_signal_query)
+    per_signal_query = select_ephemerides(ephemerides.records, per_signal_query)
     # if no valid ephemerides correspond to the query, return nan values
     if per_signal_query["ephemeris_valid"].sum() == 0:
         columns_to_keep += ["sat_clock_offset_m", "sat_clock_drift_mps"]
