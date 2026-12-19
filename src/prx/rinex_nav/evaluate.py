@@ -610,7 +610,7 @@ def select_ephemerides(df, query):
     df = df.drop_nulls(subset="ephemeris_reference_time_isagpst")
     query = query.sort(by="query_time_isagpst")
     df = df.sort(by="ephemeris_reference_time_isagpst")
-    # Add Galileo fnav/inav indicator to query for to select the FNAV ephemeris for E5b signals, and INAV for other signals
+    # Add Galileo fnav/inav indicator to query in order to select the FNAV ephemeris for E5b signals, and INAV for other signals
     is_fnav = (pl.col("sv").str.slice(0, 1) == "E") & (
         pl.col("signal").str.slice(1, 1) == "5"
     )
