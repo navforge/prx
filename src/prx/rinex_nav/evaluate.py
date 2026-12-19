@@ -1,4 +1,5 @@
 import logging
+from enum import Enum
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -41,6 +42,10 @@ CONSTELLATION_TO_ORBIT_TYPE = {
     "I": "irnss",
 }
 
+class FnavOrInav(Enum):
+    FNAV = 1
+    INAV = 2
+    NOT_GALILEO = 3
 
 def set_time_of_validity(df: pl.DataFrame):
     def validity_bound(i: int) -> pl.Expr:  # 0: start, 1: end
@@ -595,10 +600,10 @@ def compute_gal_inav_fnav_indicators(df):
     )
     df = df.with_columns(
         fnav_or_inav=pl.when(pl.col("fnav_or_inav_indicator").is_in([1, 4, 5]))
-        .then(pl.lit("inav"))
+        .then(pl.lit(FnavOrInav.INAV))
         .when(pl.col("fnav_or_inav_indicator").is_in([2]))
-        .then(pl.lit("fnav"))
-        .otherwise(pl.lit(""))
+        .then(pl.lit(FnavOrInav.FNAV))
+        .otherwise(pl.lit(FnavOrInav.NOT_GALILEO))
     )
     # We expect only the following navigation message types for Galileo:
     assert df["fnav_or_inav_indicator"].drop_nulls().unique().is_in({1, 2, 4, 5}).all()
@@ -608,8 +613,6 @@ def compute_gal_inav_fnav_indicators(df):
 @timeit
 def select_ephemerides(df, query):
     df = df.drop_nulls(subset="ephemeris_reference_time_isagpst")
-    query = query.sort(by="query_time_isagpst")
-    df = df.sort(by="ephemeris_reference_time_isagpst")
     # Add Galileo fnav/inav indicator to query in order to select the FNAV ephemeris for E5b signals, and INAV for other signals
     is_fnav = (pl.col("sv").str.slice(0, 1) == "E") & (
         pl.col("signal").str.slice(1, 1) == "5"
@@ -619,28 +622,27 @@ def select_ephemerides(df, query):
     )
     query = query.with_columns(
         fnav_or_inav=pl.when(is_fnav)
-        .then(pl.lit("fnav"))
+        .then(pl.lit(FnavOrInav.FNAV))
         .when(is_inav)
-        .then(pl.lit("inav"))
+        .then(pl.lit(FnavOrInav.INAV))
+        # join_asof does not join on null values, so populate rows of other constellations:
+        .otherwise(pl.lit(FnavOrInav.NOT_GALILEO))
     )
-    query = pd.merge_asof(
-        query,
-        df,
+    query = query.sort("query_time_isagpst").join_asof(
+        df.sort("ephemeris_reference_time_isagpst"),
         left_on="query_time_isagpst",
         right_on="ephemeris_reference_time_isagpst",
         by=["sv", "fnav_or_inav"],
-        direction="backward",
+        strategy="backward",
     )
     # Compute times w.r.t. orbit and clock reference times used by downstream computations
-    query["query_time_wrt_ephemeris_reference_time_s"] = timedelta_2_seconds(
-        query["query_time_isagpst"] - query["ephemeris_reference_time_isagpst"]
-    )
-    query["query_time_wrt_clock_reference_time_s"] = timedelta_2_seconds(
-        query["query_time_isagpst"] - query["clock_reference_time_isagpst"]
-    )
-    query["ephemeris_valid"] = (query["query_time_isagpst"] < query["validity_end"]) & (
-        query["query_time_isagpst"] > query["validity_start"]
-    )
+    query = query.with_columns(
+        query_time_wrt_ephemeris_reference_time_s = timedelta_2_seconds(
+            query["query_time_isagpst"] - query["ephemeris_reference_time_isagpst"]),
+        query_time_wrt_clock_reference_time_s=timedelta_2_seconds(
+            query["query_time_isagpst"] - query["clock_reference_time_isagpst"]),
+        ephemeris_valid=(pl.col("query_time_isagpst") < pl.col("validity_end")) &
+            (pl.col("query_time_isagpst") > pl.col("validity_start") ))
     return query
 
 
