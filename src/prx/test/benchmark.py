@@ -91,6 +91,8 @@ def main(ram: bool, obs_file: Path, warm_parser_cache: bool):
         root=obs_file.parent / "benchmark_datasets" if obs_file is not None else None,
     )
     df = pd.concat([run_case(case, ram, warm_parser_cache) for case in cases])
+    df = df.sort_values(by="tottime", ascending=False)
+    df.to_csv(Path(__file__).parent / "benchmark_prx.csv")
     fig = make_subplots(rows=2, cols=1)
     for (file, function), group in df.groupby(["file", "function"]):
         fig.add_trace(
