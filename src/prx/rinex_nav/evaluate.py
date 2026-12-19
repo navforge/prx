@@ -745,15 +745,13 @@ def compute(
     # Example: Galileo transmits E5a clock and group delay parameters in the F/NAV message, but parameters for other
     # signals in the I/NAV message
     per_signal_query = select_ephemerides(ephemerides.records, per_signal_query)
-    # if no valid ephemerides correspond to the query, return nan values
-    if per_signal_query["ephemeris_valid"].sum() == 0:
+    # if no valid ephemerides correspond to the query, add expected columns filled with nan values
+    if not per_signal_query["ephemeris_valid"].any():
         columns_to_keep += ["sat_clock_offset_m", "sat_clock_drift_mps"]
         if "signal" in per_signal_query.columns:
             columns_to_keep = ["signal", "sat_code_bias_m"] + columns_to_keep
-        per_signal_query.loc[~per_signal_query.ephemeris_valid, columns_to_keep] = (
-            np.nan
-        )
-        per_signal_query = per_signal_query[columns_to_keep].reset_index(drop=True)
+        per_signal_query = per_signal_query.with_columns(
+            [pl.lit(np.nan).alias(column_name) for column_name in columns_to_keep])
         return per_signal_query
 
     # compute satellite clock bias
