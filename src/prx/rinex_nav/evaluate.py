@@ -399,77 +399,156 @@ def is_bds_geo(constellation, inclination_rad, semi_major_axis_m):
     return is_geo
 
 
-def position_in_orbital_plane(eph):
+
+def position_in_orbital_plane(eph: pl.DataFrame) -> pl.DataFrame:
     # Semi-major axis
-    eph["A"] = eph.sqrtA**2
+    eph = eph.with_columns((pl.col(edf.sqrtA) ** 2).alias("A"))
     # Computed mean motion
-    n_0 = np.sqrt(eph.MuEarthIcd_m3ps2 / eph.A**3)
+    n_0 = (pl.col("MuEarthIcd_m3ps2") / (pl.col("A") ** 3)).sqrt()
     # Time since ephemeris reference epch
-    eph["t_k"] = eph.query_time_wrt_ephemeris_reference_time_s
+    eph = eph.with_columns(
+        pl.col("query_time_wrt_ephemeris_reference_time_s").alias("t_k")
+    )
     # Corrected mean motion
-    eph["n"] = n_0 + eph.deltaN
+    eph = eph.with_columns((n_0 + pl.col(edf.deltaN)).alias("n"))
     # Computed mean anomaly
-    M_k = eph.M_0 + (eph.n * eph.t_k)
+    M_k = pl.col(edf.M_0) + (pl.col("n") * pl.col("t_k"))
     # Eccentric Anomaly
-    eph["E_k"] = eccentric_anomaly(M_k.to_numpy(), eph.e.to_numpy())
+    eph = eph.with_columns(
+        pl.Series(
+            "E_k",
+            eccentric_anomaly(
+                eph.select(M_k.alias("M_k"))["M_k"].to_numpy(),
+                eph[edf.e].to_numpy(),
+            ),
+        )
+    )
     # Computed true anomaly
-    eph["nu_k"] = 2 * np.arctan(
-        np.sqrt((1 + eph.e) / (1 - eph.e)) * np.tan(eph.E_k / 2)
+    eph = eph.with_columns(
+        (
+            2
+            * (
+                ((1 + pl.col(edf.e)) / (1 - pl.col(edf.e))).sqrt()
+                * (pl.col( "E_k") / 2).tan()
+            ).arctan()
+        ).alias("nu_k")
     )
     # Computed argument of latitude
-    eph["phi_k"] = eph.nu_k + eph.omega
+    eph = eph.with_columns((pl.col("nu_k") + pl.col(edf.omega)).alias("phi_k"))
     # Argument of latitude correction
-    delta_u_k = eph.C_us * np.sin(2 * eph.phi_k) + eph.C_uc * np.cos(2 * eph.phi_k)
+    delta_u_k = (
+        pl.col(edf.C_us) * (2 * pl.col("phi_k")).sin()
+        + pl.col(edf.C_uc) * (2 * pl.col("phi_k")).cos()
+    )
     # Radius correction
-    delta_r_k = eph.C_rs * np.sin(2 * eph.phi_k) + eph.C_rc * np.cos(2 * eph.phi_k)
+    delta_r_k = (
+        pl.col(edf.C_rs) * (2 * pl.col("phi_k")).sin()
+        + pl.col(edf.C_rc) * (2 * pl.col("phi_k")).cos()
+    )
     # Inclination correction
-    delta_i_k = eph.C_is * np.sin(2 * eph.phi_k) + eph.C_ic * np.cos(2 * eph.phi_k)
+    delta_i_k = (
+        pl.col(edf.C_is) * (2 * pl.col("phi_k")).sin()
+        + pl.col(edf.C_ic) * (2 * pl.col("phi_k")).cos()
+    )
     # Corrected argument of latitude
-    eph["u_k"] = eph.phi_k + delta_u_k
+    eph = eph.with_columns((pl.col("phi_k") + delta_u_k).alias("u_k"))
     # Corrected radius
-    eph["r_k"] = eph.A * (1 - eph.e * np.cos(eph.E_k)) + delta_r_k
+    eph = eph.with_columns(
+        (pl.col("A") * (1 - pl.col(edf.e) * pl.col("E_k").cos()) + delta_r_k).alias("r_k")
+    )
     # Corrected inclination
-    eph["i_k"] = eph.i_0 + eph.IDOT * eph.t_k + delta_i_k
+    eph = eph.with_columns(
+        (pl.col(edf.i_0) + pl.col(edf.IDOT) * pl.col("t_k") + delta_i_k).alias("i_k")
+    )
     # Satellite positions in the orbital plane
-    eph["x_k"] = eph.r_k * np.cos(eph.u_k)
-    eph["y_k"] = eph.r_k * np.sin(eph.u_k)
+    eph = eph.with_columns((pl.col("r_k") * pl.col("u_k").cos()).alias("x_k"))
+    eph = eph.with_columns((pl.col("r_k") * pl.col("u_k").sin()).alias("y_k"))
     # Derivatives for velocity computation, from
     # IS-GPS-200N, Table 20-IV
-    eph["dE_k"] = eph.n / (1 - eph.e * np.cos(eph.E_k))
-    eph["dnu_k"] = eph.dE_k * np.sqrt(1 - eph.e**2) / (1 - eph.e * np.cos(eph.E_k))
-    eph["di_k"] = eph.IDOT + 2 * eph.dnu_k * (
-        eph.C_is * np.cos(2.0 * eph.phi_k) - eph.C_ic * np.sin(2.0 * eph.phi_k)
+    eph = eph.with_columns(
+        (pl.col( "n") / (1 - pl.col(edf.e) * pl.col("E_k").cos())).alias("dE_k")
     )
-    eph["du_k"] = eph.dnu_k + 2 * eph.dnu_k * (
-        eph.C_us * np.cos(2.0 * eph.phi_k) - eph.C_uc * np.sin(2.0 * eph.phi_k)
+    eph = eph.with_columns(
+        (
+            pl.col("dE_k")
+            * (1 - pl.col(edf.e) ** 2).sqrt()
+            / (1 - pl.col(edf.e) * pl.col("E_k").cos())
+        ).alias("dnu_k")
     )
-    eph["dr_k"] = (eph.e * eph.A * eph.dE_k * np.sin(eph.E_k)) + 2 * eph.dnu_k * (
-        eph.C_rs * np.cos(2.0 * eph.phi_k) - eph.C_rc * np.sin(2.0 * eph.phi_k)
+    eph = eph.with_columns(
+        (
+            pl.col(edf.IDOT)
+            + 2
+            * pl.col("dnu_k")
+            * (
+                pl.col(edf.C_is) * (2.0 * pl.col("phi_k")).cos()
+                - pl.col(edf.C_ic) * (2.0 * pl.col("phi_k")).sin()
+            )
+        ).alias("di_k")
     )
-    eph["dx_k"] = eph.dr_k * np.cos(eph.u_k) - eph.r_k * eph.du_k * np.sin(eph.u_k)
-    eph["dy_k"] = eph.dr_k * np.sin(eph.u_k) + eph.r_k * eph.du_k * np.cos(eph.u_k)
+    eph = eph.with_columns(
+        (
+            pl.col("dnu_k")
+            + 2
+            * pl.col("dnu_k")
+            * (
+                pl.col(edf.C_us) * (2.0 * pl.col("phi_k")).cos()
+                - pl.col(edf.C_uc) * (2.0 * pl.col("phi_k")).sin()
+            )
+        ).alias("du_k")
+    )
+    eph = eph.with_columns(
+        (
+            (pl.col(edf.e) * pl.col("A") * pl.col("dE_k") * pl.col("E_k").sin())
+            + 2
+            * pl.col("dnu_k")
+            * (
+                pl.col(edf.C_rs) * (2.0 * pl.col("phi_k")).cos()
+                - pl.col(edf.C_rc) * (2.0 * pl.col("phi_k")).sin()
+            )
+        ).alias("dr_k")
+    )
+    eph = eph.with_columns(
+        (
+            pl.col("dr_k") * pl.col("u_k").cos()
+            - pl.col("r_k") * pl.col("du_k") * pl.col("u_k").sin()
+        ).alias("dx_k")
+    )
+    eph = eph.with_columns(
+        (
+            pl.col("dr_k") * pl.col("u_k").sin()
+            + pl.col("r_k") * pl.col("du_k") * pl.col("u_k").cos()
+        ).alias("dy_k")
+    )
     # We need to know which orbits are Beidou GEOs later on
-    eph["is_bds_geo"] = is_bds_geo(eph.constellation, eph.i_k, eph.A)
+    eph = eph.with_columns(
+        is_bds_geo(eph["constellation"], eph["i_k"], eph["A"]).alias("is_bds_geo")
+    )
 
     # relativistic clock effect
     # Use the formula using osculating parameters, not . See GNSS DATA PROCESSING, Vol 1, ESA, p 105, footnote 17)
-    eph["relativistic_clock_effect_m"] = (
-        -2
-        * np.sqrt(eph.MuEarthIcd_m3ps2 * eph["A"])
-        * eph.e
-        * np.sin(eph["E_k"])
-        / constants.cGpsSpeedOfLight_mps  # not squared, because expressed in meters, not seconds
+    eph = eph.with_columns(
+        (
+            -2
+            * (pl.col("MuEarthIcd_m3ps2") * pl.col("A")).sqrt()
+            * pl.col(edf.e)
+            * pl.col("E_k").sin()
+            / constants.cGpsSpeedOfLight_mps  # not squared, because expressed in meters, not seconds
+        ).alias("relativistic_clock_effect_m")
     )
+    return eph
+
 
 
 def orbital_plane_to_earth_centered_cartesian(eph):
     # Corrected longitude of ascending node in ECEF
-    eph["Omega_k"] = (
-        eph.Omega_0
-        + (eph.OmegaDot - eph.OmegaEarthIcd_rps) * eph.t_k
-        - eph.OmegaEarthIcd_rps * eph.t_oe
+    eph = eph.with_columns(Omega_k=
+        pl.col(edf.Omega_0)
+        + pl.col(edf.OmegaDot) - pl.col("OmegaEarthIcd_rps") * pl.col("t_k")
+        - pl.col("OmegaEarthIcd_rps") * pl.col(edf.t_oe)
     )
     # Note that eph.loc[eph.is_bds_geo]["Omega_k"] would modify a copy of the GEO slice, not the original DataFrame.
+    ...
     eph.loc[eph.is_bds_geo, "Omega_k"] = (
         eph[eph.is_bds_geo].Omega_0
         + eph[eph.is_bds_geo].OmegaDot * eph[eph.is_bds_geo].t_k
@@ -563,27 +642,36 @@ def handle_bds_geos(eph):
 
 # Adapted from gnss_lib_py's find_sat()
 def kepler_orbit_position_and_velocity(eph):
-    eph["gps_week"] = eph["GPSWeek"]
-    eph["gnss_id"] = eph["constellation"]
-    eph["sv_id"] = eph["sv"]
-
-    eph["OmegaEarthIcd_rps"] = eph.constellation.map(
-        {
-            "C": constants.cBdsOmegaDotEarth_rps,
-            "G": constants.cGpsOmegaDotEarth_rps,
-            "E": constants.cGalOmegaDotEarth_rps,
-            "J": constants.cQzssOmegaDotEarth_rps,
-        }
+    eph = eph.with_columns(
+        pl.col(edf.GPSWeek).alias("gps_week"),
+        pl.col("constellation").alias("gnss_id"),
+        pl.col("sv").alias("sv_id"),
+        pl.col("constellation")
+        .replace_strict(
+            {
+                "C": constants.cBdsOmegaDotEarth_rps,
+                "G": constants.cGpsOmegaDotEarth_rps,
+                "E": constants.cGalOmegaDotEarth_rps,
+                "J": constants.cQzssOmegaDotEarth_rps,
+            },
+            default=None,
+            return_dtype=pl.Float64,
+        )
+        .alias("OmegaEarthIcd_rps"),
+        pl.col("constellation")
+        .replace_strict(
+            {
+                "C": constants.cBdsMuEarth_m3ps2,
+                "G": constants.cGpsMuEarth_m3ps2,
+                "E": constants.cGalMuEarth_m3ps2,
+                "J": constants.cQzssMuEarth_m3ps2,
+            },
+            default=None,
+            return_dtype=pl.Float64,
+        )
+        .alias("MuEarthIcd_m3ps2"),
     )
-    eph["MuEarthIcd_m3ps2"] = eph.constellation.map(
-        {
-            "C": constants.cBdsMuEarth_m3ps2,
-            "G": constants.cGpsMuEarth_m3ps2,
-            "E": constants.cGalMuEarth_m3ps2,
-            "J": constants.cQzssMuEarth_m3ps2,
-        }
-    )
-    position_in_orbital_plane(eph)
+    eph = position_in_orbital_plane(eph)
     orbital_plane_to_earth_centered_cartesian(eph)
     eph = handle_bds_geos(eph)
     eph = eph.rename(
@@ -686,15 +774,16 @@ def extract_health_flag_from_query(query):
 
 
 def compute_clock_offsets(df):
-    df["sat_clock_offset_m"] = constants.cGpsSpeedOfLight_mps * (
-        df["SVclockBias"]
-        + df["SVclockDrift"] * df["query_time_wrt_clock_reference_time_s"]
-        + df["SVclockDriftRate"] * df["query_time_wrt_clock_reference_time_s"] ** 2
-    )
-    df["sat_clock_drift_mps"] = constants.cGpsSpeedOfLight_mps * (
-        df["SVclockDrift"]
-        + 2 * df["SVclockDriftRate"] * df["query_time_wrt_clock_reference_time_s"]
-    )
+    df = df.with_columns(
+        sat_clock_offset_m = constants.cGpsSpeedOfLight_mps * (
+        pl.col(edf.SVclockBias)
+        + pl.col(edf.SVclockDrift) * pl.col("query_time_wrt_clock_reference_time_s")
+        + pl.col(edf.SVclockDriftRate) * pl.col("query_time_wrt_clock_reference_time_s") ** 2
+    ),
+        sat_clock_drift_mps = constants.cGpsSpeedOfLight_mps * (
+        pl.col(edf.SVclockDrift)
+        + 2 * pl.col(edf.SVclockDriftRate) * pl.col("query_time_wrt_clock_reference_time_s")
+    ))
     return df
 
 
@@ -758,18 +847,21 @@ def compute(
     if is_query_corrected_by_sat_clock_offset:
         per_signal_query = compute_clock_offsets(per_signal_query)
     else:  # compute satellite clock offset iteratively
-        t = per_signal_query.query_time_wrt_clock_reference_time_s
+        t = per_signal_query["query_time_wrt_clock_reference_time_s"]
         for _ in range(2):
             per_signal_query = compute_clock_offsets(per_signal_query)
-            per_signal_query.query_time_wrt_clock_reference_time_s = (
-                t - per_signal_query.sat_clock_offset_m / constants.cGpsSpeedOfLight_mps
+            per_signal_query = per_signal_query.with_columns(
+            uery_time_wrt_clock_reference_time_s =
+                t - pl.col("sat_clock_offset_m") / constants.cGpsSpeedOfLight_mps
             )
         # Apply sat clock correction to the query time for satellite position computation
-        per_signal_query.query_time_wrt_ephemeris_reference_time_s -= (
-            per_signal_query.sat_clock_offset_m / constants.cGpsSpeedOfLight_mps
-        )
+        per_signal_query = per_signal_query.with_columns(
+            query_time_wrt_ephemeris_reference_time_s = pl.col("query_time_wrt_ephemeris_reference_time_s") -
+            pl.col("sat_clock_offset_m") / constants.cGpsSpeedOfLight_mps)
 
     # Compute orbital states for each (satellite,ephemeris) pair only once:
+    ...
+    '''
     per_sat_eph_query = (
         per_signal_query.groupby(["sv", "query_time_isagpst", "ephemeris_hash"])
         .first()
@@ -778,6 +870,7 @@ def compute(
     per_sat_eph_query = per_sat_eph_query.drop(
         columns=["sat_clock_offset_m", "sat_clock_drift_mps"]
     )
+    '''
 
     def evaluate_orbit(sub_df):
         orbit_type = sub_df["orbit_type"].iloc[0]
@@ -794,16 +887,40 @@ def compute(
             sub_df[["x_m", "y_m", "z_m", "dx_mps", "dy_mps", "dz_mps"]] = np.nan
         return sub_df
 
-    per_sat_eph_query = per_sat_eph_query.groupby("orbit_type")[
-        per_sat_eph_query.columns
-    ].apply(evaluate_orbit)
-    per_sat_eph_query = per_sat_eph_query.reset_index(drop=True)
+    #per_sat_eph_query = per_sat_eph_query.groupby("orbit_type")[
+    #    per_sat_eph_query.columns
+    #].apply(evaluate_orbit)
+    ROW_IDX_COL = "__row_idx__"
+    OUTPUT_COLS = ["x_m", "y_m", "z_m", "dx_mps", "dy_mps", "dz_mps"]
+    indexed = per_signal_query.with_row_index(ROW_IDX_COL)
+    partitions = indexed.partition_by("orbit_type", as_dict=True, maintain_order=True)
+    evaluated: list[pl.DataFrame] = []
+    for (orbit_type,), sub_df in partitions.items():
+        evaluator = {
+            "kepler": kepler_orbit_position_and_velocity,
+            "glonass": glonass_orbit_position_and_velocity,
+            "sbas": sbas_orbit_position_and_velocity,
+        }.get(orbit_type)
+        if not evaluator:
+            constellation = sub_df["constellation"][0]
+            log.info(
+                "Ephemeris evaluation not implemented or under development "
+                f"for constellation {constellation}, skipping"
+            )
+            evaluated.append(sub_df.with_columns(
+                [pl.lit(None, dtype=pl.Float64).alias(col) for col in OUTPUT_COLS]
+            ))
+            continue
+        evaluated.append(evaluator(sub_df))
+
+    per_signal_query = pl.concat(evaluated, how="diagonal_relaxed").sort(ROW_IDX_COL).drop(ROW_IDX_COL)
+
     per_sat_eph_query["health_flag"] = extract_health_flag_from_query(per_sat_eph_query)
     per_sat_eph_query = per_sat_eph_query[columns_to_keep]
     # Merge the computed satellite states into the larger signal-specific query dataframe
-    per_signal_query = per_signal_query.merge(
-        per_sat_eph_query, on=["sv", "query_time_isagpst", "ephemeris_hash"]
-    )
+    #per_signal_query = per_signal_query.merge(
+    #    per_sat_eph_query, on=["sv", "query_time_isagpst", "ephemeris_hash"]
+    #)
     columns_to_keep = [
         "sat_clock_offset_m",
         "sat_clock_drift_mps",
