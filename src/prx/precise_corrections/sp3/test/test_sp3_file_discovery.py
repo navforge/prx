@@ -67,6 +67,7 @@ def test_get_index_of_priority_from_filename():
     assert index_priority == [0, 10, 5, 4, 4]
 
 
+@pytest.mark.makes_remote_calls
 def test_download_single_sp3(tmp_path):
     """
     This test aims at validating that if a file is reachable with function `sp3.check_online_availability`,
@@ -90,6 +91,7 @@ def test_download_single_sp3(tmp_path):
     assert file_available == file_download
 
 
+@pytest.mark.makes_remote_calls
 def test_get_sp3_files(set_up_test):
     """
     Assert that prx will download the first SP3 file in the priority list if not present.
@@ -121,6 +123,7 @@ def test_get_sp3_files(set_up_test):
     ) == sp3.get_index_of_priority_from_filename(file_clk)
 
 
+@pytest.mark.makes_remote_calls
 def test_get_sp3_files_multiple_days(set_up_test):
     """
     Assert that prx will download the first SP3 file in the priority list if not present.
@@ -154,6 +157,7 @@ def test_get_sp3_files_multiple_days(set_up_test):
         ) == sp3.get_index_of_priority_from_filename(file_clk)
 
 
+@pytest.mark.makes_remote_calls
 def test_download_FIN_when_local_RAP_is_available(set_up_test):
     """
     The tested scenario is a local database containing the RAP (rapid) SP3 products, but the FIN (final) products are
@@ -187,6 +191,7 @@ def test_download_FIN_when_local_RAP_is_available(set_up_test):
     ) == sp3.get_index_of_priority_from_filename(file_clk)
 
 
+@pytest.mark.makes_remote_calls
 def test_match_CLK_and_ORB(set_up_test):
     """
     The tested scenario is a local database containing an ORB file, but not the matching CLK file.
@@ -227,6 +232,7 @@ def test_match_CLK_and_ORB(set_up_test):
     ) == sp3.get_index_of_priority_from_filename(file_clk)
 
 
+@pytest.mark.makes_remote_calls
 def test_main_sp3_file_discovery_function(set_up_test):
     sp3_orb_files, sp3_clk_files = sp3.discover_or_download_sp3_file(
         set_up_test["test_obs_file"]
