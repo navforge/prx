@@ -132,11 +132,13 @@ def augment_records(df: pl.DataFrame):
         # constellations
         .then(pl.col(edf.SVrelFreqBias))
         .otherwise(pl.col(edf.SVclockDrift)),
-        # And the second derivative is zero, i.e. the constellation ground segment uses a fist-order clock model
+        # And the second derivative is zero, i.e. the constellation ground segment uses a first-order clock model
         SVclockDriftRate=pl.when(pl.col("time_scale").is_in(["GLONASST", "SBAST"]))
         .then(pl.lit(0.0))
         .otherwise(pl.col(edf.SVclockDriftRate)),
         clock_offset_reference_time_system_time=pl.col("time"),
+        # To make this a bit less confusing, also add a column with the clock offset intersect
+        SVclockBias=pl.col(edf.SVclockBias),
     )
     df = df.with_columns(
         time_scale_integer_second_offset_wrt_gpst=pl.when(pl.col("time_scale") == "BDT")
@@ -246,33 +248,38 @@ def time_scale_integer_second_offset_wrt_gpst(
     raise AssertionError(f"Unexpected time scale: {time_scale}")
 
 
-def glonass_xdot_rtklib(x, acc_sun_moon):
-    p = x[["X", "Y", "Z"]]
-    v = x[["dX", "dY", "dZ"]]
+def glonass_xdot_rtklib(x: pl.DataFrame, acc_sun_moon: pl.DataFrame):
+    p = x.select(["X", "Y", "Z"])
+    v = x.select(["dX", "dY", "dZ"])
     GM_e = 398600.4418 * 1e9
     R_e = 6378136.0
     J_2 = 1.0826257 * 1e-3
     omega_e = 7.292115 * 1e-5
-    xdot = x.copy() * np.nan
-    xdot[["X", "Y", "Z"]] = x[["dX", "dY", "dZ"]]
+    xdot = x.clone().with_columns(
+        X=v["dX"],
+        Y=v["dY"],
+        Z=v["dZ"],
+    )
     r = np.linalg.norm(p.to_numpy(), axis=1)
     # How
     # https://github.com/tomojitakasu/RTKLIB/blob/71db0ffa0d9735697c6adfd06fdf766d0e5ce807/src/ephemeris.c#L261
     # computes it:
     a = 1.5 * J_2 * GM_e * (R_e**2 / r**5)
-    b = 5 * p.loc[:, "Z"] ** 2 / r**2
+    b = 5 * p["Z"].to_numpy() ** 2 / r**2
     c = -GM_e / r**3 - a * (1 - b)
-    xdot.loc[:, "dX"] = (
-        (c + omega_e**2) * p.loc[:, "X"]
-        + 2 * omega_e * v.loc[:, "dY"]
-        + acc_sun_moon.loc[:, "dX2"]
+    xdot = xdot.with_columns(
+        dX = (
+        (c + omega_e**2) * p["X"]
+        + 2 * omega_e * v["dY"]
+        + acc_sun_moon["dX2"]
+    ),
+        dY = (
+        (c + omega_e**2) * p["Y"]
+        - 2 * omega_e * v["dX"]
+        + acc_sun_moon["dY2"]
+    ),
+        dZ = (c - 2 * a) * p[ "Z"] + acc_sun_moon["dZ2"]
     )
-    xdot.loc[:, "dY"] = (
-        (c + omega_e**2) * p.loc[:, "Y"]
-        - 2 * omega_e * v.loc[:, "dX"]
-        + acc_sun_moon.loc[:, "dY2"]
-    )
-    xdot.loc[:, "dZ"] = (c - 2 * a) * p.loc[:, "Z"] + acc_sun_moon.loc[:, "dZ2"]
     return xdot
 
 
@@ -328,8 +335,14 @@ def sbas_orbit_position_and_velocity(df):
 
 def glonass_orbit_position_and_velocity(df):
     # Based on Montenbruck, 2017, Handbook of GNSS, section 3.3.3
-    pv = df[["X", "Y", "Z", "dX", "dY", "dZ"]]
-    a = df[["dX2", "dY2", "dZ2"]]
+    pv = df.select([edf.X, edf.Y, edf.Z, edf.dX, edf.dY, edf.dZ]).rename(
+        {edf.X: "X", edf.Y: "Y", edf.Z: "Z",
+         edf.dX: "dX", edf.dY: "dY", edf.dZ: "dZ"}
+    )
+    a = df.select([edf.dX2, edf.dY2, edf.dZ2]).rename(
+        {edf.dX2: "dX2", edf.dY2: "dY2", edf.dZ2: "dZ2" }
+
+    )
     t = df["query_time_wrt_ephemeris_reference_time_s"] * 0
     t_query = df["query_time_wrt_ephemeris_reference_time_s"]
 
@@ -338,29 +351,25 @@ def glonass_orbit_position_and_velocity(df):
         # and the query time.
         fixed_integration_time_step = 60
         h = (t_query - t).clip(0, fixed_integration_time_step)
-        if np.all(h == 0):
-            df[
-                [
-                    "sat_pos_x_m",
-                    "sat_pos_y_m",
-                    "sat_pos_z_m",
-                    "sat_vel_x_mps",
-                    "sat_vel_y_mps",
-                    "sat_vel_z_mps",
-                ]
-            ] = pv
-            df["relativistic_clock_effect_m"] = (
+        if (h == 0).all():
+            df = df.with_columns(
+                sat_pos_x_m=pv["X"],
+                sat_pos_y_m=pv["Y"],
+                sat_pos_z_m=pv["Z"],
+                sat_vel_x_mps=pv["dX"],
+                sat_vel_y_mps=pv["dY"],
+                sat_vel_z_mps=pv["dZ"],
+            relativistic_clock_effect_m = pl.lit(
                 0  # already contained in satellite clock
-            )
-
+            ))
             return df
         # One step of 4th order Runge-Kutta integration:
         glonass_xdot = glonass_xdot_rtklib
         k1 = glonass_xdot(pv, a)
-        k2 = glonass_xdot(pv + k1.mul(h / 2, axis=0), a)
-        k3 = glonass_xdot(pv + k2.mul(h / 2, axis=0), a)
-        k4 = glonass_xdot(pv + k3.mul(h, axis=0), a)
-        pv = pv + (k1 + 2 * k2 + 2 * k3 + k4).mul(h / 6, axis=0)
+        k2 = glonass_xdot(pv + k1.select(pl.all() * pl.lit(h/2)), a)
+        k3 = glonass_xdot(pv + k2.select(pl.all() * pl.lit(h/2)), a)
+        k4 = glonass_xdot(pv + k3.select(pl.all() * pl.lit(h)), a)
+        pv = pv + (k1 + 2 * k2 + 2 * k3 + k4).select(pl.all() * pl.lit(h/6))
         t = t + h
 
 
@@ -540,62 +549,66 @@ def position_in_orbital_plane(eph: pl.DataFrame) -> pl.DataFrame:
 
 
 
-def orbital_plane_to_earth_centered_cartesian(eph):
+def orbital_plane_to_earth_centered_cartesian(eph: pl.DataFrame) -> pl.DataFrame:
     # Corrected longitude of ascending node in ECEF
-    eph = eph.with_columns(Omega_k=
+    eph = eph.with_columns(pl.when(pl.col("is_bds_geo")).then(
+        pl.col(edf.Omega_0)
+        + pl.col(edf.OmegaDot) - pl.col("t_k")
+        - pl.col("OmegaEarthIcd_rps") * pl.col(edf.t_oe)
+    ).otherwise(
         pl.col(edf.Omega_0)
         + pl.col(edf.OmegaDot) - pl.col("OmegaEarthIcd_rps") * pl.col("t_k")
         - pl.col("OmegaEarthIcd_rps") * pl.col(edf.t_oe)
-    )
-    # Note that eph.loc[eph.is_bds_geo]["Omega_k"] would modify a copy of the GEO slice, not the original DataFrame.
+    ).alias("Omega_k"))
+    eph = eph.with_columns(pl.when(pl.col("is_bds_geo")).then(
+        pl.col(edf.OmegaDot)
+    ).otherwise(
+        + pl.col(edf.OmegaDot) - pl.col("OmegaEarthIcd_rps")
+    ).alias("dOmega_k"))
     ...
-    eph.loc[eph.is_bds_geo, "Omega_k"] = (
-        eph[eph.is_bds_geo].Omega_0
-        + eph[eph.is_bds_geo].OmegaDot * eph[eph.is_bds_geo].t_k
-        - eph[eph.is_bds_geo].OmegaEarthIcd_rps * eph[eph.is_bds_geo].t_oe
-    )
-    eph["dOmega_k"] = eph.OmegaDot - eph.OmegaEarthIcd_rps
-    eph.loc[eph.is_bds_geo, "dOmega_k"] = eph[eph.is_bds_geo].OmegaDot
     # Satellite positions in cartesian frame (for BDS GEOs this is a particular inertial
     # frame, for others the system ECEF frame)
     # For BDS GEOs we apply an additional rotation later-on to compute their position in Beidou's ECEF frame.
-    eph["X_k"] = eph.x_k * np.cos(eph.Omega_k) - eph.y_k * np.cos(eph.i_k) * np.sin(
-        eph.Omega_k
+    eph = eph.with_columns(
+        X_k=pl.col("x_k") * pl.col("Omega_k").cos() - pl.col("y_k") * pl.col("i_k").cos()  * pl.col("Omega_k").sin(),
+        Y_k = pl.col("x_k") * pl.col("Omega_k").sin() + pl.col("y_k") * pl.col("i_k").cos() * pl.col("Omega_k").cos(),
+        Z_k = pl.col("y_k") * pl.col("i_k").sin()
     )
-    eph["Y_k"] = eph.x_k * np.sin(eph.Omega_k) + eph.y_k * np.cos(eph.i_k) * np.cos(
-        eph.Omega_k
-    )
-    eph["Z_k"] = eph.y_k * np.sin(eph.i_k)
     # ECEF velocity, from
     # IS-GPS-200N, Table 20-IV
-    eph["dX_k"] = (
-        -eph.x_k * eph.dOmega_k * np.sin(eph.Omega_k)
-        + eph.dx_k * np.cos(eph.Omega_k)
-        - eph.dy_k * np.sin(eph.Omega_k) * np.cos(eph.i_k)
-        - eph.y_k * eph.dOmega_k * np.cos(eph.Omega_k) * np.cos(eph.i_k)
-        + eph.y_k * eph.di_k * np.sin(eph.Omega_k) * np.sin(eph.i_k)
+    eph = eph.with_columns(
+        dX_k=(
+                -pl.col("x_k") * pl.col("dOmega_k") * pl.col("Omega_k").sin()
+                + pl.col("dx_k") * pl.col("Omega_k").cos()
+                - pl.col("dy_k") * pl.col("Omega_k").sin() * pl.col("i_k").cos()
+                - pl.col("y_k") * pl.col("dOmega_k") * pl.col("Omega_k").cos() * pl.col("i_k").cos()
+                + pl.col("y_k") * pl.col("di_k") * pl.col("Omega_k").sin() * pl.col("i_k").sin()
+        ),
+        dY_k=(
+                pl.col("x_k") * pl.col("dOmega_k") * pl.col("Omega_k").cos()
+                - pl.col("y_k") * pl.col("dOmega_k") * pl.col("Omega_k").sin() * pl.col("i_k").cos()
+                - pl.col("y_k") * pl.col("di_k") * pl.col("Omega_k").cos() * pl.col("i_k").sin()
+                + pl.col("dx_k") * pl.col("Omega_k").sin()
+                + pl.col("dy_k") * pl.col("Omega_k").cos() * pl.col("i_k").cos()
+        ),
+        dZ_k=(
+                pl.col("y_k") * pl.col("di_k") * pl.col("i_k").cos()
+                + pl.col("dy_k") * pl.col("i_k").sin()
+        ),
     )
-    eph["dY_k"] = (
-        eph.x_k * eph.dOmega_k * np.cos(eph.Omega_k)
-        - eph.y_k * eph.dOmega_k * np.sin(eph.Omega_k) * np.cos(eph.i_k)
-        - eph.y_k * eph.di_k * np.cos(eph.Omega_k) * np.sin(eph.i_k)
-        + eph.dx_k * np.sin(eph.Omega_k)
-        + eph.dy_k * np.cos(eph.Omega_k) * np.cos(eph.i_k)
-    )
-
-    eph["dZ_k"] = eph.y_k * eph.di_k * np.cos(eph.i_k) + eph.dy_k * np.sin(eph.i_k)
-    pass
+    return eph
 
 
 @timeit
-def handle_bds_geos(eph):
+def handle_bds_geos(eph: pl.DataFrame) -> pl.DataFrame:
+    df_indexed = eph.with_row_index("_idx")
+    geos = df_indexed.filter(pl.col("is_bds_geo"))
     # Do special rotation from inertial to BDCS (ECEF) frame for Beidou GEO satellites, see
     # Beidou_ICD_B3I_v1.0, Table 5-11
-    geos = eph[eph.is_bds_geo]
-    if geos.empty:
+    if geos.is_empty():
         return eph
-    P_GK = np.reshape(geos[["X_k", "Y_k", "Z_k"]].to_numpy(), (-1, 1))
-    V_GK = np.reshape(geos[["dX_k", "dY_k", "dZ_k"]].to_numpy(), (-1, 1))
+    P_GK = np.reshape(geos.select(["X_k", "Y_k", "Z_k"]).to_numpy(), (-1, 1))
+    V_GK = np.reshape(geos.select(["dX_k", "dY_k", "dZ_k"]).to_numpy(), (-1, 1))
     z_angles = geos["OmegaEarthIcd_rps"] * geos["t_k"]
     rotation_matrices = []
     x_angle = util.deg_2_rad(-5.0)
@@ -618,25 +631,36 @@ def handle_bds_geos(eph):
     R = scipy.sparse.block_diag(rotation_matrices)
     P_K = R @ P_GK
     P_K = np.reshape(P_K, (-1, 3))
-    geos["X_k"] = P_K[:, 0]
-    geos["Y_k"] = P_K[:, 1]
-    geos["Z_k"] = P_K[:, 2]
+    geos = geos.with_columns(
+        X_k=P_K[:, 0],
+        Y_k=P_K[:, 1],
+        Z_k=P_K[:, 2],
+    )
     # Velocity in inertial frame that coincides with BDCS at this time, ie a "frozen" ECEF frame
     V_K_frozen = R @ V_GK
     V_K_frozen = np.reshape(V_K_frozen, (-1, 3))
-    geos["dX_k"] = V_K_frozen[:, 0]
-    geos["dY_k"] = V_K_frozen[:, 1]
-    geos["dZ_k"] = V_K_frozen[:, 2]
+    geos = geos.with_columns(
+        dX_k=V_K_frozen[:, 0],
+        dY_k=V_K_frozen[:, 1],
+        dZ_k=V_K_frozen[:, 2],
+    )
 
     # Add term due to ECEFs angular velocity w.r.t. the frozen frame
     # Leverage the fact that there are only BDS GEOs
-    assert geos["OmegaEarthIcd_rps"].nunique() == 1
-    OmegaEarthIcd_rps = geos["OmegaEarthIcd_rps"].iloc[0]
-    geos[["dX_k", "dY_k", "dZ_k"]] += np.cross(
+    assert geos["OmegaEarthIcd_rps"].n_unique() == 1
+    OmegaEarthIcd_rps = geos["OmegaEarthIcd_rps"][0]
+    ddP = np.cross(
         np.array([0, 0, -OmegaEarthIcd_rps]), geos[["X_k", "Y_k", "Z_k"]].to_numpy()
     )
-
-    eph[eph.is_bds_geo] = geos
+    geos = geos.with_columns(
+        X_k=pl.col("X_k") + ddP[:, 0],
+        Y_k=pl.col("Y_k") + ddP[:, 1],
+        Z_k=pl.col("Z_k") + ddP[:, 2],
+    )
+    eph = (
+        df_indexed.update(geos.select("_idx", "X_k", "Y_k", "Z_k", "dX_k", "dY_k", "dZ_k"), on="_idx", how="left")
+        .drop("_idx")
+    )
     return eph
 
 
@@ -672,18 +696,16 @@ def kepler_orbit_position_and_velocity(eph):
         .alias("MuEarthIcd_m3ps2"),
     )
     eph = position_in_orbital_plane(eph)
-    orbital_plane_to_earth_centered_cartesian(eph)
+    eph = orbital_plane_to_earth_centered_cartesian(eph)
     eph = handle_bds_geos(eph)
-    eph = eph.rename(
-        columns={
-            "X_k": "sat_pos_x_m",
-            "Y_k": "sat_pos_y_m",
-            "Z_k": "sat_pos_z_m",
-            "dX_k": "sat_vel_x_mps",
-            "dY_k": "sat_vel_y_mps",
-            "dZ_k": "sat_vel_z_mps",
-        },
-    )
+    eph = eph.rename({
+        "X_k": "sat_pos_x_m",
+        "Y_k": "sat_pos_y_m",
+        "Z_k": "sat_pos_z_m",
+        "dX_k": "sat_vel_x_mps",
+        "dY_k": "sat_vel_y_mps",
+        "dZ_k": "sat_vel_z_mps",
+    })
     return eph
 
 
@@ -776,13 +798,13 @@ def extract_health_flag_from_query(query):
 def compute_clock_offsets(df):
     df = df.with_columns(
         sat_clock_offset_m = constants.cGpsSpeedOfLight_mps * (
-        pl.col(edf.SVclockBias)
-        + pl.col(edf.SVclockDrift) * pl.col("query_time_wrt_clock_reference_time_s")
-        + pl.col(edf.SVclockDriftRate) * pl.col("query_time_wrt_clock_reference_time_s") ** 2
+        pl.col("SVclockBias")
+        + pl.col("SVclockDrift") * pl.col("query_time_wrt_clock_reference_time_s")
+        + pl.col("SVclockDriftRate") * pl.col("query_time_wrt_clock_reference_time_s") ** 2
     ),
         sat_clock_drift_mps = constants.cGpsSpeedOfLight_mps * (
-        pl.col(edf.SVclockDrift)
-        + 2 * pl.col(edf.SVclockDriftRate) * pl.col("query_time_wrt_clock_reference_time_s")
+        pl.col("SVclockDrift")
+        + 2 * pl.col("SVclockDriftRate") * pl.col("query_time_wrt_clock_reference_time_s")
     ))
     return df
 
@@ -834,7 +856,7 @@ def compute(
     # Example: Galileo transmits E5a clock and group delay parameters in the F/NAV message, but parameters for other
     # signals in the I/NAV message
     per_signal_query = select_ephemerides(ephemerides.records, per_signal_query)
-    # if no valid ephemerides correspond to the query, add expected columns filled with nan values
+    # if no valid ephemerides correspond to any query roq, add expected columns filled with nan values
     if not per_signal_query["ephemeris_valid"].any():
         columns_to_keep += ["sat_clock_offset_m", "sat_clock_drift_mps"]
         if "signal" in per_signal_query.columns:
@@ -851,7 +873,7 @@ def compute(
         for _ in range(2):
             per_signal_query = compute_clock_offsets(per_signal_query)
             per_signal_query = per_signal_query.with_columns(
-            uery_time_wrt_clock_reference_time_s =
+            query_time_wrt_clock_reference_time_s =
                 t - pl.col("sat_clock_offset_m") / constants.cGpsSpeedOfLight_mps
             )
         # Apply sat clock correction to the query time for satellite position computation
@@ -871,21 +893,6 @@ def compute(
         columns=["sat_clock_offset_m", "sat_clock_drift_mps"]
     )
     '''
-
-    def evaluate_orbit(sub_df):
-        orbit_type = sub_df["orbit_type"].iloc[0]
-        if orbit_type == "kepler":
-            sub_df = kepler_orbit_position_and_velocity(sub_df)
-        elif orbit_type == "glonass":
-            sub_df = glonass_orbit_position_and_velocity(sub_df)
-        elif orbit_type == "sbas":
-            sub_df = sbas_orbit_position_and_velocity(sub_df)
-        else:
-            log.info(
-                f"Ephemeris evaluation not implemented or under development for constellation {sub_df['constellation'].iloc[0]}, skipping"
-            )
-            sub_df[["x_m", "y_m", "z_m", "dx_mps", "dy_mps", "dz_mps"]] = np.nan
-        return sub_df
 
     #per_sat_eph_query = per_sat_eph_query.groupby("orbit_type")[
     #    per_sat_eph_query.columns
