@@ -84,12 +84,12 @@ def interpolate_krogh(t_sp3: np.array, x_sp3: np.array, t_query: np.array, order
     x_out = np.zeros_like(t_query, dtype=float)
     dx_out = np.zeros_like(t_query, dtype=float)
 
+    # Even windows straddle the query. At an exact clock epoch, keep the
+    # forward slope by pairing that sample with the following one.
+    side = "left" if order % 2 else "right"
     for k, tq in enumerate(t_query):
-        # Find nearest SP3 index
-        idx = np.searchsorted(t_sp3, tq)
-
-        # Choose 9 points centered around idx
-        i0 = max(0, idx - int((order - 1) / 2))
+        idx = np.searchsorted(t_sp3, tq, side=side)
+        i0 = max(0, idx - order // 2)
         i1 = min(len(t_sp3), i0 + order)
         i0 = i1 - order  # adjust start properly
 
