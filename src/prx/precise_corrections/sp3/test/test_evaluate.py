@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 
-from prx.precise_corrections.sp3.evaluate import compute
+from prx.precise_corrections.sp3.evaluate import compute, interpolate_krogh
 from prx.rinex_obs.parser import parse_rinex_obs_file
 from prx.converters import anything_to_rinex_3
 import shutil
@@ -120,6 +120,18 @@ def input_for_test_rtklib_no_pco(tmp_path_factory):
     )
     yield test_files
     shutil.rmtree(test_directory)
+
+
+def test_clock_interpolation_brackets_query():
+    # Unequal intervals and changing slopes expose extrapolation from the next pair.
+    epochs = np.array([0.0, 300.0, 900.0, 1200.0])
+    offsets = np.array([0.0, 3.0, -3.0, 3.0])
+    query = np.array([0.0, 75.0, 300.0, 450.0, 900.0, 1050.0, 1200.0])
+
+    clock, drift = interpolate_krogh(epochs, offsets, query, order=2)
+    np.testing.assert_allclose(clock, np.interp(query, epochs, offsets), atol=1e-12)
+    # At a sample use the forward slope, except at the end of the file.
+    np.testing.assert_allclose(drift, [0.01, 0.01, -0.01, -0.01, 0.02, 0.02, 0.02])
 
 
 def test_at_sample(input_for_test):
