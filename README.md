@@ -15,6 +15,22 @@ In addition to the observation values extracted from the RINEX file, the rows of
 satellite position and speed at the time of transmission as well as relativistic effects, broadcast group delays,
 broadcast ionosphere delays etc.
 
+The JSON header includes an `antenna` object when the observation file supplies valid antenna
+offsets or directions. The values describe the input antenna. They do not change the receiver
+coordinates or the observations.
+
+| Key | Meaning in the RINEX observation header |
+| --- | --- |
+| `delta_hen_m` | Antenna reference point relative to the marker, in height, east, north order (m) |
+| `delta_xyz_m` | Antenna reference point in the vehicle body frame (m) |
+| `phase_centers` | One entry per record with `system`, `observation_code` and `offset_m` relative to the antenna reference point |
+| `boresight_xyz`, `zero_direction_xyz` | Direction vectors in the frame used by the observation file |
+| `zero_direction_azimuth_deg` | Azimuth of the antenna zero direction in degrees from north |
+
+Phase-center offsets and direction vectors use north, east, up for fixed stations and body-fixed
+X, Y, Z for vehicles. Missing or malformed records are omitted. See
+[RINEX 3.05, Table A2](https://files.igs.org/pub/data/format/rinex305.pdf#page=53).
+
 ## Running prx
 
 From the `prx` repository root, run
