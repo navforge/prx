@@ -181,6 +181,8 @@ def test_prx_function_call(input_for_test_tlse):
     main.process(observation_file_path=test_file, prx_level=2)
     expected_prx_file = Path(str(test_file).replace("crx.gz", "csv"))
     assert expected_prx_file.exists()
+    metadata = user.parse_prx_csv_file_metadata(expected_prx_file)
+    assert metadata["antenna"]["delta_hen_m"] == [1.053, 0.0, 0.0]
     df = pd.read_csv(expected_prx_file, comment="#")
     assert not df.empty
     assert util.is_sorted(df.time_of_reception_in_receiver_time)
@@ -194,6 +196,54 @@ def test_prx_function_call(input_for_test_tlse):
             group_df.ephemeris_hash.astype(float).diff().dropna().abs() > 0
         )
         assert n_ephemeris_changes <= 1
+
+
+def test_antenna_metadata(tmp_path):
+    obs = tmp_path / "station.rnx"
+    records = [
+        ("RINEX VERSION / TYPE", "     3.05           OBSERVATION DATA    M"),
+        ("APPROX POSITION XYZ", f"{4000000:14.4f}{2000000:14.4f}{4500000:14.4f}"),
+        ("ANTENNA: DELTA H/E/N", f"{1.25:14.4f}{-0.02:14.4f}{0.03:14.4f}"),
+        ("ANTENNA: ZERODIR AZI", f"{15.5:14.4f}"),
+        ("ANTENNA: PHASECENTER", f"G L1C{0.01:9.4f}{-0.02:14.4f}{0.1:14.4f}"),
+        ("ANTENNA: PHASECENTER", f"G    {0.02:9.4f}{-0.02:14.4f}{0.1:14.4f}"),
+        ("ANTENNA: PHASECENTER", f"E L5Q{-0.04:9.4f}{0.03:14.4f}{0.2:14.4f}"),
+        ("END OF HEADER", ""),
+    ]
+    obs.write_text(
+        "".join(f"{value:<60}{label:<20}\n" for label, value in records),
+        encoding="ascii",
+    )
+    metadata = main.build_metadata({"obs_file": obs, "nav_file": []})
+    assert metadata["approximate_receiver_ecef_position_m"] == [
+        4000000,
+        2000000,
+        4500000,
+    ]
+    assert metadata["antenna"] == {
+        "delta_hen_m": [1.25, -0.02, 0.03],
+        "zero_direction_azimuth_deg": 15.5,
+        "phase_centers": [
+            {"system": "G", "observation_code": "L1C", "offset_m": [0.01, -0.02, 0.1]},
+            {"system": "E", "observation_code": "L5Q", "offset_m": [-0.04, 0.03, 0.2]},
+        ],
+    }
+
+
+def test_antenna_directions_and_missing_values():
+    assert main._antenna_metadata({}) == {}
+    header = {
+        "ANTENNA: DELTA X/Y/Z": f"{-1:14.4f}{0:14.4f}{2:14.4f}",
+        "ANTENNA: B.SIGHT XYZ": f"{0:14.4f}{0:14.4f}{1:14.4f}",
+        "ANTENNA: ZERODIR XYZ": f"{1:14.4f}{0:14.4f}{0:14.4f}",
+        "ANTENNA: ZERODIR AZI": "NaN",
+        "ANTENNA: PHASECENTER": "G L1C",
+    }
+    assert main._antenna_metadata(header) == {
+        "delta_xyz_m": [-1.0, 0.0, 2.0],
+        "boresight_xyz": [0.0, 0.0, 1.0],
+        "zero_direction_xyz": [1.0, 0.0, 0.0],
+    }
 
 
 def test_prx_lli_parsing(input_for_test_tlse):

@@ -131,6 +131,51 @@ def write_prx_file(
     return output_file
 
 
+def _antenna_metadata(obs_header):
+    """Read RINEX 3 observation header offsets and directions in their native frames."""
+    antenna = {}
+    for label, key in (
+        ("ANTENNA: DELTA H/E/N", "delta_hen_m"),
+        ("ANTENNA: DELTA X/Y/Z", "delta_xyz_m"),
+        ("ANTENNA: B.SIGHT XYZ", "boresight_xyz"),
+        ("ANTENNA: ZERODIR XYZ", "zero_direction_xyz"),
+        ("ANTENNA: ZERODIR AZI", "zero_direction_azimuth_deg"),
+        ("ANTENNA: PHASECENTER", "phase_centers"),
+    ):
+        # georinex joins repeated 60-column records with one space.
+        raw = obs_header.get(label, "")
+        for start in range(0, len(raw), 61):
+            line = raw[start : start + 60]
+            if not line.strip():
+                continue
+            try:
+                if key == "zero_direction_azimuth_deg":
+                    values = [float(line[:14])]
+                else:
+                    # The system and observation code take the first five
+                    # columns of a phase-center record (RINEX 3.05, Table A2).
+                    first = 5 if key == "phase_centers" else 0
+                    values = [
+                        float(line[first:14]),
+                        float(line[14:28]),
+                        float(line[28:42]),
+                    ]
+                if not np.isfinite(values).all():
+                    raise ValueError
+                if key == "phase_centers":
+                    system, code = line[0], line[2:5].strip()
+                    if not system.strip() or not code:
+                        raise ValueError
+                    antenna.setdefault(key, []).append(
+                        {"system": system, "observation_code": code, "offset_m": values}
+                    )
+                else:
+                    antenna[key] = values[0] if len(values) == 1 else values
+            except ValueError:
+                log.warning("Ignoring malformed %s record", label)
+    return antenna
+
+
 def build_metadata(input_files):
     # convert input_files to a list of files
     files = []
@@ -139,6 +184,9 @@ def build_metadata(input_files):
 
     prx_metadata = {}
     obs_header = georinex.rinexheader(input_files["obs_file"])
+    antenna = _antenna_metadata(obs_header)
+    if antenna:
+        prx_metadata["antenna"] = antenna
     prx_metadata["approximate_receiver_ecef_position_m"] = (
         np.fromstring(obs_header["APPROX POSITION XYZ"], sep=" ")
     ).tolist()
