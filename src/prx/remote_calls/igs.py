@@ -1,7 +1,7 @@
 import logging
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Generator
 
 import georinex
 import urllib.request
@@ -44,29 +44,28 @@ def remote_navigation_file_paths(mid_day: pd.Timestamp):
 
 def download_first_available_navigation_file(
     mid_day: pd.Timestamp, local_folder: Path
-) -> Path:
-    return next(download_navigation_files(mid_day, local_folder))
+) -> Path | None:
+    return next(download_navigation_files(mid_day, local_folder), None)
 
 
 def download_navigation_files(
     mid_day: pd.Timestamp, local_folder: Path
-) -> Generator[Path]:
+) -> Iterator[Path]:
     for url in remote_navigation_file_paths(mid_day):
         local_file = download_remote_file(url, local_folder)
-        if not local_file.exists():
+        if local_file is None or not local_file.exists():
             continue
-        if local_file is not None:
-            if not nav_file_has_iono_corrections(local_file):
-                log.warning(
-                    f"Downloaded {url} but has no ionosphere corrections, trying next remote candidate if any left ..."
-                )
-                continue
-            yield local_file
+        if not nav_file_has_iono_corrections(local_file):
+            log.warning(
+                f"Downloaded {url} but has no ionosphere corrections, trying next remote candidate if any left ..."
+            )
+            continue
+        yield local_file
     log.warning(f"Could not download broadcast ephemerides for {mid_day}")
     return
 
 
-def download_remote_file(url: str, local_destination_folder: Path):
+def download_remote_file(url: str, local_destination_folder: Path) -> Path | None:
     try:
         local_file = local_destination_folder / url.split("/")[-1]
         with tempfile.TemporaryDirectory(
